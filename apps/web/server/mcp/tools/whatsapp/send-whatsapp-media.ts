@@ -37,9 +37,11 @@ import { z } from 'zod'
 export default defineKindTool({
   name: 'send-whatsapp-media',
   kind: 'whatsapp',
-  title: 'Send WhatsApp Media'
-  // NOT expensive: that 30/min bucket is per connection and shared with
-  // search-messages; sends belong in the ordinary 120/min token bucket.
+  expensive: true,
+  // Expensive, like the old send-whatsapp-image: each file moves up to 25 MB
+  // through Evolution to WhatsApp. Bundling makes that fine: `items` costs
+  // one tick for up to 5 files.
+  title: 'Send WhatsApp Media',
   description:
     'Send one image (JPEG or PNG, at most 5 MB) or one PDF document (at most 25 MB) from the '
     + 'connected WhatsApp account, with an optional caption — or several files in one call via '
