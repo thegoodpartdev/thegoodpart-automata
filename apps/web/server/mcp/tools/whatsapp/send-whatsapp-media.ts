@@ -37,6 +37,7 @@ import { z } from 'zod'
 export default defineKindTool({
   name: 'send-whatsapp-media',
   kind: 'whatsapp',
+  title: 'Send WhatsApp Media'
   // NOT expensive: that 30/min bucket is per connection and shared with
   // search-messages; sends belong in the ordinary 120/min token bucket.
   description:
