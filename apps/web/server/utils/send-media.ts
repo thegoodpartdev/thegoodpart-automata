@@ -58,6 +58,9 @@ export const sendMediaInputSchema = {
   ),
 }
 
+/** One entry of the tool's `items` array. */
+export const sendMediaItemSchema = z.object(sendMediaInputSchema)
+
 /** Resolve the tool's media argument into checked bytes, or refuse with a message the model can act on. */
 export async function loadSendMedia(input: { mediaUrl?: string, mediaBase64?: string, fileName?: string }): Promise<SendMedia> {
   if (Boolean(input.mediaUrl) === Boolean(input.mediaBase64)) {
