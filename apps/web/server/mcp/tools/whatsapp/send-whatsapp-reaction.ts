@@ -12,11 +12,19 @@ import type { MessageRecord } from '~~/server/utils/evolution-db'
  * lets the review server place it the moment it flips the case state.
  *
  * **The reaction key comes from the stored record, never from the caller.**
- * A reaction targets `key: { remoteJid, fromMe, id }`; trusting a
- * caller-supplied jid as the remoteJid would break the moment a chat is
+ * A reaction targets the message's full key — `remoteJid`, `fromMe`, `id`
+ * and, in a group, the `participant` who sent it. The participant is not
+ * optional decoration: WhatsApp identifies a group message by
+ * (group, id, sender), so a reaction whose key lacks the participant is
+ * accepted by the server and then never rendered — it cannot be attached
+ * to any message. Evolution forwards the key verbatim into Baileys
+ * (`reactionMessage` → `react: { key, text }`, no lookup, no completion),
+ * so nothing downstream can repair a key that was incomplete here. Trusting
+ * a caller-supplied jid as the remoteJid would break the moment a chat is
  * stored under a different JID than the token named. So the message is
  * looked up in the newest history — the same bounded scan forward-message.ts
- * uses — and the reaction is sent with the record's own key.
+ * uses — and the reaction is sent with the record's own key, participant
+ * included when the record has one.
  *
  * **Guard chain: read like read-messages, send like send-text-message.** The
  * chat must be in this token's allowed list at all: `expandChat` puts only
@@ -128,20 +136,39 @@ export default defineKindTool({
   },
 })
 
-interface StoredKey { remoteJid: string; fromMe: boolean; id: string }
+interface StoredKey {
+  remoteJid: string
+  fromMe: boolean
+  id: string
+  /**
+   * The sender's JID — present only in a group, absent in a 1:1 chat. A group
+   * reaction without it is silently never rendered (see the header comment);
+   * it must be the record's own value, because that is the identity WhatsApp
+   * itself attached to the message.
+   */
+  participant?: string
+}
 
 /**
  * The stored message's own key, or undefined when the id is not in the newest
  * `SCAN_PAGE_SIZE * SCAN_MAX_PAGES` messages of these chats. The key is what
- * the reaction targets, so it is taken verbatim from the record — remoteJid
- * and fromMe included.
+ * the reaction targets, so it is taken verbatim from the record — remoteJid,
+ * fromMe and the group participant included.
  */
 async function messageKeyById(instance: AppInstance, jids: readonly string[], messageId: string): Promise<StoredKey | undefined> {
   for (let page = 1; page <= SCAN_MAX_PAGES; page++) {
     const { records } = await listMessagesPage(instance, { jids, limit: SCAN_PAGE_SIZE, page })
     const hit = (records as MessageRecord[]).find((record) => record.key?.id === messageId)
     if (hit?.key?.remoteJid && typeof hit.key.id === 'string') {
-      return { remoteJid: hit.key.remoteJid, fromMe: hit.key.fromMe === true, id: hit.key.id }
+      const key: StoredKey = {
+        remoteJid: hit.key.remoteJid,
+        fromMe: hit.key.fromMe === true,
+        id: hit.key.id,
+      }
+      if (typeof hit.key.participant === 'string' && hit.key.participant) {
+        key.participant = hit.key.participant
+      }
+      return key
     }
     if (!records.length) break
   }
