@@ -133,11 +133,13 @@ const contactUrl = computed(() => {
     </main>
 
     <!-- Hosted offering or CI-built image: the bar names the build's git
-         commit, so which version runs is visible from inside the app. A
-         development server has neither, so it stays out entirely. -->
-    <footer v-if="hosted || buildSha" class="border-t">
+         commit, so which version runs is visible from inside the app. The
+         commit line is for signed-in operators only — which build runs is
+         nothing a public visitor needs to know. A development server has
+         neither, so it stays out entirely. -->
+    <footer v-if="hosted || (user && buildSha)" class="border-t">
       <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-6 py-4">
-        <span v-if="buildSha" class="font-mono text-xs text-muted-foreground">
+        <span v-if="user && buildSha" class="font-mono text-xs text-muted-foreground">
           build {{ buildSha }}
         </span>
         <LegalLinks v-if="hosted" />
