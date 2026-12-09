@@ -42,6 +42,16 @@ import type { MessageRecord } from '~~/server/utils/evolution-db'
  * passes it through (`reaction: ""`). The review app uses that when a case
  * is reopened, so the group does not read a done-marker on work that is
  * open again.
+ *
+ * **HD dual uploads react on the visible parent.** An HD image send stores
+ * two rows: the standard-quality parent — the message the group actually
+ * sees and reacts to — and the HD child (`associatedChildMessage`,
+ * association type 10). A reaction on the child is accepted and then never
+ * rendered, exactly like a key without its participant. When the stored
+ * record is an HD child, the key is redirected to its `parentMessageKey`;
+ * the parent's own row may have been cleaned up, but the association
+ * payload carries its full identity, and the group participant of the
+ * child — the same sender — completes it.
  */
 
 const SCAN_PAGE_SIZE = 200
@@ -62,7 +72,10 @@ export default defineKindTool({
     + '`open` state — check with get-connection-status first. Reactions on media '
     + 'messages behave exactly like reactions on text — nothing is opened or '
     + 'displayed to place one, which makes this the reliable path where a '
-    + 'client UI sometimes refuses to react in the list. Only recent history is '
+    + 'client UI sometimes refuses to react in the list. When the message is '
+    + 'the HD copy of a dual upload, the reaction is placed on the visible '
+    + 'standard message it belongs to, so the group actually sees it. '
+    + 'Only recent history is '
     + 'scanned for the id: when the tool cannot find the message, re-read the '
     + 'chat to confirm the id and recency before retrying.',
   annotations: {
@@ -149,6 +162,35 @@ interface StoredKey {
   participant?: string
 }
 
+interface HdAssociation {
+  associationType?: unknown
+  parentMessageKey?: unknown
+}
+
+/**
+ * When the stored record is the HD child of a dual upload (association type
+ * 10), the key of the message WhatsApp renders and reacts to: its parent.
+ * The child itself never shows a reaction — the same silent no-op as a
+ * group key without its participant. The parent's row may be gone (the read
+ * feed drops standard copies and one-off cleanups delete them), but the
+ * association payload names the parent with `id`, `fromMe` and `remoteJid`;
+ * the participant comes from the child, whose sender is the same person.
+ */
+function hdParentKey(record: MessageRecord, child: StoredKey): StoredKey | undefined {
+  const message = record.message as { messageContextInfo?: HdAssociation } | null | undefined
+  const association = message?.messageContextInfo?.messageAssociation
+  if (association?.associationType !== 10 && association?.associationType !== '10') return undefined
+  const parent = association?.parentMessageKey as { id?: unknown, fromMe?: unknown, remoteJid?: unknown } | undefined
+  if (typeof parent?.id !== 'string' || !parent.id) return undefined
+  const key: StoredKey = {
+    remoteJid: typeof parent.remoteJid === 'string' && parent.remoteJid ? parent.remoteJid : child.remoteJid,
+    fromMe: parent.fromMe === true,
+    id: parent.id,
+  }
+  if (child.participant) key.participant = child.participant
+  return key
+}
+
 /**
  * The stored message's own key, or undefined when the id is not in the newest
  * `SCAN_PAGE_SIZE * SCAN_MAX_PAGES` messages of these chats. The key is what
@@ -168,7 +210,8 @@ async function messageKeyById(instance: AppInstance, jids: readonly string[], me
       if (typeof hit.key.participant === 'string' && hit.key.participant) {
         key.participant = hit.key.participant
       }
-      return key
+      // HD child: react to the visible parent, not the never-rendered child.
+      return hdParentKey(hit, key) ?? key
     }
     if (!records.length) break
   }
