@@ -58,7 +58,7 @@ export default defineKindTool({
     + 'own record carrying the new text, with `editOf` naming the message it '
     + 'replaces; that earlier record is still in the history with the text it '
     + 'had before, so read the pair as one message that changed rather than as '
-    + 'two. One person can be stored under two ids — a `@lid` and their phone '
+    + 'two. A photo sent in HD is stored by WhatsApp as a pair — the ordinary copy and an HD companion — and only the HD copy is returned, so the same image never reads twice. One person can be stored under two ids — a `@lid` and their phone '
     + 'number; when this connector has linked them, reading either id returns '
     + 'both halves, merged into one timeline, and `jids` lists what was read. '
     + '`linkedOutOfScope` means part of this person\'s conversation is under an '
@@ -119,10 +119,27 @@ export default defineKindTool({
     // `includeReactions` is passed alongside `range` rather than folded into it:
     // `range` is echoed back to the caller as `window`, and it should describe
     // the time bounds and nothing else.
-    const [{ messages, hasMore, total, protocolMessagesExcluded }, partialHistory] = await Promise.all([
+    // The replaced copies are named window-wide, in parallel with the page:
+    // the HD child is the newer half of the pair, so it can sit on this page
+    // while the copy it replaces sits on the next, and no per-page view of
+    // either half alone would find the pair.
+    const [{ messages: listed, hasMore, total, protocolMessagesExcluded }, partialHistory, replaced] = await Promise.all([
       listMessages(instance, chat.jids, { limit, page, ...range, includeReactions }),
       recentHistoryOnly(instance),
+      hdReplacedMessageIds(instance, { jids: chat.jids, ...range }),
     ])
+
+    // Evolution stores both halves of an HD dual upload, and a page returning
+    // them reads the same photo twice, so the ordinary copy the HD child names
+    // goes. Unlike the protocol records this is not a gap to report: the
+    // duplicate is the noise, and the history reads as intended without it.
+    const messages = replaced.size === 0
+      ? listed
+      : listed.filter(message => message.id === undefined || !replaced.has(message.id))
+    // Paging walks Evolution's rows, so the ordinal of the last message on this
+    // page still counts what was removed from it — same reason the protocol
+    // records are added to the note below.
+    const duplicatesDropped = listed.length - messages.length
 
     const identity = linkStatus(jid, chat, links)
 
@@ -134,7 +151,7 @@ export default defineKindTool({
     // what it always said when nothing was dropped.
     const notes = [
       hasMore
-        ? incompleteNote({ page, limit, count: messages.length, excluded: protocolMessagesExcluded, range })
+        ? incompleteNote({ page, limit, count: messages.length, excluded: protocolMessagesExcluded + duplicatesDropped, range })
         : undefined,
       protocolMessagesExcluded > 0 ? droppedNote(protocolMessagesExcluded) : undefined,
       identity.note,
