@@ -37,11 +37,6 @@ COPY --from=web-deps /app/node_modules ./node_modules
 COPY --from=web-deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web ./apps/web
-# The git commit this image was built from, handed over by deploy-image.yml
-# as GIT_SHA. Nuxt inlines NUXT_PUBLIC_* values into the client bundle at
-# build time, so the web footer can name the running version.
-ARG GIT_SHA
-ENV NUXT_PUBLIC_GIT_SHA=${GIT_SHA}
 RUN cd apps/web && pnpm exec nuxt build
 
 
@@ -110,6 +105,12 @@ RUN /opt/node22/bin/node --version \
 # NITRO_PORT is deliberately not set, as in apps/web/Dockerfile: the web app
 # follows PORT, else 3000. The base image sets TZ=America/Sao_Paulo.
 ENV NODE_ENV=production NITRO_HOST=:: TZ=UTC
+# The git commit this image was built from, handed over by deploy-image.yml
+# as GIT_SHA. Nitro resolves NUXT_PUBLIC_* into runtime config when the
+# server starts (NOT at build time), so the web footer can name the
+# running version.
+ARG GIT_SHA
+ENV NUXT_PUBLIC_GIT_SHA=${GIT_SHA}
 # A failed start-up step (PORT clashing with an internal port, Postgres that
 # never comes up, a failed Evolution migration) stops the container rather than
 # leaving it half up.
