@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CHAT_JID_MESSAGE, CHAT_JID_PATTERN, MAX_CHAT_JID_LENGTH } from '~~/server/utils/chat-jid'
 import type { AppInstance } from '~~/server/utils/app-db'
 import type { MessageSearchHit } from '~~/server/utils/evolution-db'
 import type { MentionDirectory } from '~~/server/utils/mentions'
@@ -61,7 +62,7 @@ export default defineKindTool({
       `Words to look for. All of them must appear in the message. At most ${MAX_SEARCH_TERMS} words `
       + `of at most ${MAX_SEARCH_TERM_LENGTH} characters each.`,
     ),
-    jid: z.string().optional().describe('Restrict to one chat, using a `jid` from list-chats. Omit to search every chat.'),
+    jid: z.string().max(MAX_CHAT_JID_LENGTH).regex(CHAT_JID_PATTERN, CHAT_JID_MESSAGE).optional().describe('Restrict to one chat, using a `jid` from list-chats. Omit to search every chat.'),
     since: z.string().optional().describe('Only messages at or after this date, e.g. 2024-03-01 or 2024-03-01T12:00:00Z'),
     until: z.string().optional().describe('Only messages at or before this date'),
     fromMe: z.boolean().optional().describe('true for only messages you sent, false for only messages you received'),

@@ -52,9 +52,10 @@ export function assertSearchTerms(terms: readonly string[], field = 'query'): vo
 
 /**
  * `AND` clauses requiring every term in `expr` — an empty fragment for no terms.
- * Terms already split, not yet escaped; bounded again here. The one builder for
- * both message stores: WhatsApp's `messageBody()` (`message_body_trgm`) and
- * Telegram's `m.text` (`messages_text_trgm`, the bridge's own migration).
+ * Terms already split, not yet escaped; bounded again here. The builder for
+ * WhatsApp's `messageBody()` (`message_body_trgm`), and for Telegram's `m.text`
+ * (`messages_text_trgm`) only on a bridge database without the full-text index —
+ * where it exists, Telegram search uses `fullTextMatchesAll` in `telegram-db.ts`.
  *
  * **One `ILIKE` per term, never `ILIKE ALL (array)`.** Postgres matches an array
  * comparison to a GIN index only as `ANY`; `ALL` is always a filter, so the

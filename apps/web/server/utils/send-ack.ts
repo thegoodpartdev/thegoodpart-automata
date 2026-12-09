@@ -25,9 +25,9 @@ import { rememberBounded } from './lookup-cache'
  *
  *   - **Past `PENDING`** — proof the socket worked: the miss run ends and
  *     evidence from before the send is cleared (`noteSocketAcknowledged`).
- *   - **Still `PENDING`, sent to a person** (`isDirectChat`) — a miss. **Two
- *     in a row** with no ack between record
- *     the socket dead (`noteSocketDead`, at the *later* send's time). Never one:
+ *   - **Still `PENDING`, sent to a person** (`isDirectChat`) — a miss. **Three
+ *     in a row** (`MISSES_TO_RECORD`) with no ack between record
+ *     the socket dead (`noteSocketDead`, at the *latest* send's time). Never one:
  *     a single stray `PENDING` happens on healthy accounts (1 of 2, 6 of 26 API
  *     sends in a day in production), while wedged ones had every send of the
  *     day pending.
@@ -69,11 +69,21 @@ import { rememberBounded } from './lookup-cache'
  *     into anything — the send already answered.
  */
 
-/** How long after a send its ack is looked for. WhatsApp's server ack normally takes well under a second. */
-const ACK_CHECK_DELAY_MS = 2 * 60_000
+/**
+ * How long after a send its ack is looked for. WhatsApp's server ack normally
+ * takes well under a second, but on healthy accounts Evolution sometimes writes
+ * it minutes later: production, Nov 27–30, five operator mails from two misses
+ * at 2 min, and every one of those sends had its `SERVER_ACK` or better when
+ * looked at afterwards. A real wedge leaves the row `PENDING` for hours, so
+ * waiting longer costs minutes of detection, not the detection.
+ */
+const ACK_CHECK_DELAY_MS = 10 * 60_000
 
-/** Misses in a row, with no ack between, that record the socket dead. */
-const MISSES_TO_RECORD = 2
+/**
+ * Misses in a row, with no ack between, that record the socket dead. Wedged
+ * accounts had every send of the day pending, so a third costs them nothing.
+ */
+const MISSES_TO_RECORD = 3
 
 
 /** Checks waiting on their timer, all connections together. Past it, new sends go unchecked. */

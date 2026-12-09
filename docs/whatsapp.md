@@ -2,7 +2,7 @@
 
 ## Which Evolution
 
-The deployment's own Evolution server runs **`evolution-api-reforged` 3.3.3**,
+The deployment's own Evolution server runs **`evolution-api-reforged` 3.5.1**,
 our fork of Evolution API
 ([repo](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged),
 formerly `ju-li/evolution-api-v2`). Every file that names it pins its digest:
@@ -13,13 +13,15 @@ Where this page says "2.3.7", the fork behaves the same unless listed here.
 
 What the fork changes, and why we run it:
 
-- **Baileys 7.0.0-rc14 instead of rc.9.** On rc.9, one offline message Baileys
-  can't decode (a reply from a `…@bot` account, for example) stops the
-  account's offline queue for the life of the connection. The account then
-  reads `open` but receives nothing until Evolution restarts. rc14 logs that one
-  message and carries on.
+- **Baileys 7.1.0 instead of 7.0.0-rc.9** (rc14 until 3.5.0). On rc.9, one
+  offline message Baileys can't decode (a reply from a `…@bot` account, for
+  example) stops the account's offline queue for the life of the connection.
+  The account then reads `open` but receives nothing until Evolution restarts.
+  rc14 and later log that one message and carry on.
 - **Status updates are acknowledged.** Stock never acknowledges them, so WhatsApp
-  drops the connection about every 50 minutes and sends them again.
+  drops the connection about every 50 minutes and sends them again. Since 3.5.0
+  Baileys handles them itself: decoded when the instance's `readStatus` is on,
+  refused (nacked) when off, as the app creates instances.
 - **A retried close is written to the `"Instance"` row** (`connecting` plus the
   close's time and code), where stock leaves the row `open`. Retries back off
   from 1 s to every 5 min and never give up, so an outage of any length recovers
@@ -63,7 +65,8 @@ What the fork changes, and why we run it:
     for up to ten years (`fullSyncDaysLimit`). In testing, that brought in
     everything the phone held. A stock 2.3.7 server still stops at one year.
   - **It also pairs as a Windows Desktop device,** so it shows as Windows under
-    the phone's Linked Devices instead of "Evolution API".
+    the phone's Linked Devices instead of "Evolution API". (Baileys 7.1.0 does
+    this itself; the fork's patch keeps only the history request.)
   - **Existing connections get the longer history only after a re-import:**
     **Import full history** on the dashboard, then a QR scan.
   - **Each history batch is logged at INFO:** `history batch: …` when it arrives
@@ -125,7 +128,48 @@ What the fork changes, and why we run it:
   [#91](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/91)).
   Photos and videos sent several at a time sit inside an
   `associatedChildMessage` wrapper, which the media route now unwraps, in any
-  nesting order. Edited messages are still not unwrapped.
+  nesting order. Since 3.4.2 it unwraps with Baileys' own
+  `normalizeMessageContent`, which also covers a top-level `editedMessage`, but
+  not an edit stored as `protocolMessage.editedMessage`: media in those is still
+  refused.
+- **Contacts get their WhatsApp push names** (3.3.4,
+  [#95](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/95)).
+  A `"Contact"` row used to keep the first name written to it, often bare
+  digits, so group members who aren't saved contacts showed no name. Live
+  messages now store the sender's push name, and a history import renames rows
+  that only held a placeholder. An address-book name still wins over a push
+  name. Accounts paired earlier get history push names only after re-pairing;
+  live messages fill names in from now on.
+- **Two unused indexes dropped** (3.4.1). Its migration runs
+  `DROP INDEX IF EXISTS` on `isonwhatsapp_jidoptions_trgm` (see below; the fork
+  never used it) and `message_lid_chat_idx` (superseded by
+  `message_lid_alt_idx`, which this app uses and which stays). A plain drop
+  briefly locks `"Message"`; on a busy server run
+  `DROP INDEX CONCURRENTLY IF EXISTS` for both first.
+- **The on-WhatsApp cache expires** (3.4.0,
+  [#99](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/99)).
+  With `DATABASE_SAVE_IS_ON_WHATSAPP` on, an hourly purge (and one at startup)
+  deletes `"IsOnWhatsapp"` rows not refreshed for
+  `DATABASE_SAVE_IS_ON_WHATSAPP_DAYS`, which lookups already ignored; a number
+  seen again is refreshed at most once a day, so numbers in use stay cached.
+  Its migration adds `IsOnWhatsapp_updatedAt_idx` (a plain `CREATE INDEX`:
+  writes to that table wait for it at the first boot).
+- **Baileys 7.1.0** (3.5.0, no database migration). Brings upstream's 7.0.2
+  security fixes: the server certificate is checked in the handshake, media
+  downloads go only to WhatsApp hosts and are checksum-verified, link previews
+  skip private addresses, and a malformed stanza no longer crashes the process.
+  Stored sessions keep working, no QR scan. A contact can no longer get a
+  message they sent you re-sent from your account (GHSA-mchp-4q3r-rw7m). Two
+  differences the app sees: a group or number lookup WhatsApp doesn't answer
+  now fails with `Timed out waiting for response to query …` instead of
+  answering nothing (read as a failure, never as a dead socket), and contacts'
+  status updates arrive as messages only when `readStatus` is on.
+- **On-WhatsApp cache writes no longer race** (3.5.1,
+  [#108](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/108),
+  no database migration). A number saved twice at once used to fail on the
+  table's unique index and lose its LID link; now the writes merge. With
+  `DATABASE_SAVE_IS_ON_WHATSAPP` on, a LID chat's scope check therefore
+  resolves to the phone JID more often (see "Chats addressed by LID").
 
 ### Moving from stock Evolution 2.3.7
 
@@ -436,8 +480,14 @@ the dashboard's message filter read every message of the account on every
 search, and open each message's stored payload to find its text. On an account
 with 1.3M messages, that was about 330 MB read per search, and some searches
 timed out. A trigram index on the message text lets Postgres read only the
-messages that contain the words. It needs `pg_trgm`; find its schema as shown
-under `"IsOnWhatsapp"` below, and qualify the operator class the same way:
+messages that contain the words. It needs `pg_trgm`; find the schema it lives in
+and qualify the operator class with it:
+
+```sql
+-- where pg_trgm lives; the Telegram bridge installs it in the telegram schema
+SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'pg_trgm';
+```
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS message_body_trgm
@@ -470,6 +520,13 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS message_body_trgm
 ANALYZE "Message";
 ```
 
+Replace `telegram` with the schema the first query names. Without the
+qualifier, the statement fails with `operator class "gin_trgm_ops" does not
+exist for access method "gin"`. If the query returns no row, run
+`CREATE EXTENSION pg_trgm SCHEMA public;` first and use `public.gin_trgm_ops`.
+An index built on the `telegram` copy depends on that schema: dropping it with
+`CASCADE` drops this index too, without a word.
+
 Copy the expression exactly. Postgres uses the index only for a query whose
 expression is identical to it, and the app's searches use this one. A copy that
 differs in any arm or in their order is never used, and searches stay as slow as
@@ -489,8 +546,11 @@ What to expect:
 - It costs disk (expect something like 1–2 GB on a table of a few million
   messages) and a little time on every insert.
 
-Check `indisvalid` as for the `"IsOnWhatsapp"` index below. To see that searches
-use it, run a typical two-word search on your largest account:
+Check that
+`SELECT indisvalid FROM pg_index WHERE indexrelid = 'message_body_trgm'::regclass`
+is `t`. A failed concurrent build leaves an invalid index behind; drop it with
+`DROP INDEX CONCURRENTLY` and build it again. To see that searches use it, run
+a typical two-word search on your largest account:
 
 ```sql
 EXPLAIN (ANALYZE, BUFFERS)
@@ -519,31 +579,35 @@ The first reads every row. Run it at a quiet hour.
 Two more changes, both for Evolution's own queries rather than this app's. Make
 them as a superuser too.
 
-**Index `"IsOnWhatsapp"."jidOptions"`.** With `DATABASE_SAVE_IS_ON_WHATSAPP` on,
-Evolution looks numbers up with
+**Index `"IsOnWhatsapp"."jidOptions"` (stock 2.3.7 only).** With
+`DATABASE_SAVE_IS_ON_WHATSAPP` on, stock 2.3.7 looks numbers up with
 `WHERE "jidOptions"::text LIKE $1 OR "remoteJid" = $2`. `"remoteJid"` has a
 unique index, but `"jidOptions"` has none, so every lookup reads the whole
 table. On one deployment it was the most expensive statement on the server. A
 trigram index lets Postgres answer the `OR` with a `BitmapOr` instead:
 
 ```sql
--- where pg_trgm lives; the Telegram bridge installs it in the telegram schema
-SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname = 'pg_trgm';
-
 CREATE INDEX CONCURRENTLY IF NOT EXISTS isonwhatsapp_jidoptions_trgm
   ON "IsOnWhatsapp" USING gin ("jidOptions" telegram.gin_trgm_ops);
 ```
 
-Qualify `gin_trgm_ops` with the schema the first query names. Without the
-qualifier, the statement fails with `operator class "gin_trgm_ops" does not
-exist for access method "gin"`. If the query returns no row, run
-`CREATE EXTENSION pg_trgm SCHEMA public;` first and use `public.gin_trgm_ops`.
-An index built on the `telegram` copy depends on that schema: dropping it with
-`CASCADE` drops this index too, without a word. Check that
-`SELECT indisvalid FROM pg_index WHERE indexrelid = 'isonwhatsapp_jidoptions_trgm'::regclass`
-is `t`. A failed concurrent build leaves an invalid index behind; drop it with
-`DROP INDEX CONCURRENTLY` and build it again.
+Qualify `gin_trgm_ops` as for `message_body_trgm` above, and check
+`indisvalid` the same way.
+
+Don't build it on the fork. Since 3.0.0 the fork matches whole `jidOptions`
+entries instead of a `LIKE`, served by its own index
+(`IsOnWhatsapp_jidOptions_elements_idx`, created by its migrations;
+[#32](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/32)).
+On the fork the trigram index is never used, and it slows every write to the
+table. Its 3.4.1 migration drops `isonwhatsapp_jidoptions_trgm`; that plain
+`DROP INDEX` waits for queries already running on `"IsOnWhatsapp"`, so on a busy
+server drop it yourself first, and the migration then does nothing:
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS isonwhatsapp_jidoptions_trgm;
+```
+
+After moving from stock 2.3.7 to the fork, drop it the same way.
 
 **Vacuum `"Message"` more often.** Counting an account's messages is an
 index-only scan, which skips the table only for pages the visibility map marks
@@ -570,13 +634,14 @@ table recreated by an Evolution upgrade since. Check with
 `SELECT relallvisible::float / relpages FROM pg_class WHERE oid = '"Message"'::regclass`
 should then stay close to 1.
 
-The trigram index and these storage parameters live on Evolution's tables, as
+These storage parameters live on Evolution's tables, as
 `message_instance_ts_idx`, `message_instance_chat_ts_idx`,
-`message_lid_alt_idx` and `message_body_trgm` do. They survive restarts, but a
+`message_lid_alt_idx`, `message_body_trgm` and, on stock 2.3.7,
+`isonwhatsapp_jidoptions_trgm` do. They survive restarts, but a
 Prisma migration that recreates either table drops them without any warning.
-Re-check all six after
-bumping Evolution's image tag. Both trigram indexes use `pg_trgm`'s operator
-class, so dropping the schema it lives in with `CASCADE` drops both.
+Re-check them all after
+bumping Evolution's image tag. The trigram indexes use `pg_trgm`'s operator
+class, so dropping the schema it lives in with `CASCADE` drops them.
 
 Worth knowing before you go looking for a bug:
 
@@ -807,11 +872,12 @@ a note. It keeps reaching only that half until you tick the row, and the model
 is told part of the conversation is outside its scope. A link never lets a
 token reach an id that wasn't ticked.
 
-On a bring-your-own Evolution server with `DATABASE_SAVE_IS_ON_WHATSAPP=true`,
-Evolution may resolve a LID to the phone-number JID it has linked it to. For a
-token scoped only to the LID chat, sending to that LID is then refused, because
-the message would go to the phone-number id. The refusal says so. Ticking the
-person's row so both ids are included, or turning the setting off, avoids it.
+With Evolution's on-WhatsApp cache on (`DATABASE_SAVE_IS_ON_WHATSAPP=true`, our
+deployments' setting, and the fork image's default even when unset), Evolution
+may resolve a LID to the phone-number JID it has linked it to. For a token
+scoped only to the LID chat, sending to that LID is then refused, because the
+message would go to the phone-number id. The refusal says so. Ticking the
+person's row so both ids are included avoids it.
 
 ## Stuck reconnecting (`conflict: replaced`)
 
@@ -885,12 +951,12 @@ Evolution answers with `Connection Closed` (or `not connected` / `connection
 lost`) records the time on the connection (`socket_dead_seen_at`, at most once a
 minute). So do sends Evolution accepts but WhatsApp never acknowledges: on a
 wedged account a send still answers 200, but its stored row stays `PENDING`.
-Two minutes after each send the app reads that status back — the `"Message"`
+Ten minutes after each send the app reads that status back — the `"Message"`
 row and, while that still says `PENDING`, the send's receipts in
 `"MessageUpdate"`, since Evolution often records an ack there without updating
 the row. A role without the `"MessageUpdate"` grant above gets no signal from
-sends at all, rather than false alarms. Two sends to people in a row still
-`PENDING` record the time of the later send. One stray `PENDING` changes
+sends at all, rather than false alarms. Three sends to people in a row still
+`PENDING` record the time of the latest send. One stray `PENDING` changes
 nothing — they happen on healthy accounts too. Neither does a send still `PENDING`
 when a message has arrived since it, and a message arriving between two
 misses starts the count again: received messages come in over the same

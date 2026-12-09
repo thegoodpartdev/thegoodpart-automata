@@ -225,7 +225,7 @@ function resolveMessageDb(instance: AppInstance): { url: string, guard: boolean 
     // be indistinguishable from an empty conversation.
     throw createError({
       statusCode: 501,
-      statusMessage: 'Claude cannot read messages for this account yet. Add your Evolution '
+      statusMessage: 'Messages for this account cannot be read yet. Add your Evolution '
         + 'server\'s database connection string to this connection to enable reading and '
         + 'searching. Pairing, listing chats and sending already work without it.',
     })

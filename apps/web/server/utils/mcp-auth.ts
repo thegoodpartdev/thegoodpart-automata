@@ -108,6 +108,29 @@ export function hashMcpToken(token: string): string {
 }
 
 /**
+ * What the request presents: the token, and the connection its URL names, if any.
+ *
+ * Three URL shapes reach this, all served by the same handler:
+ *
+ *   /mcp                 token in `Authorization`. One URL for every connection,
+ *                        which Claude refuses to add twice — kept for every
+ *                        connector configured before the per-connection form.
+ *   /mcp/<connection id> token in `Authorization`; the path names the connection
+ *                        so each connector gets its own URL. The token must be
+ *                        bound to that connection (checked in resolveMcpAuth).
+ *   /mcp/wamcp_…         legacy: the token itself in the path, for clients that
+ *                        cannot attach a header.
+ *
+ * The segment is told apart by our token prefix: a connection id is a uuid (or
+ * an imported 15-char PocketBase id), never `wamcp_…`.
+ */
+interface PresentedCredential {
+  token?: string
+  /** The connection the URL names. Undefined on `/mcp` and on the token-in-path form. */
+  pinnedInstance?: string
+}
+
+/**
  * Pull the presented token off the request.
  *
  * `Authorization: Bearer <token>` is the primary form. A bare
@@ -117,20 +140,35 @@ export function hashMcpToken(token: string): string {
  * `/mcp/<token>` path segment is a fallback for MCP clients that cannot attach
  * custom headers.
  */
-function extractToken(event: H3Event): string | undefined {
+function extractCredential(event: H3Event): PresentedCredential {
+  // Registered by modules/mcp-token-route.ts. Undefined on the plain /mcp route.
+  const param = getRouterParam(event, 'segment')
+  let segment: string | undefined
+  if (param) {
+    try {
+      segment = decodeURIComponent(param)
+    }
+    catch {
+      // Malformed percent-encoding: names neither a token nor a connection.
+      return {}
+    }
+  }
+  const pathToken = segment?.startsWith(TOKEN_PREFIX) ? segment : undefined
+  const pinnedInstance = segment && !pathToken ? segment : undefined
+
   const header = getRequestHeader(event, 'authorization')
   if (header) {
     const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-    if (match) return match[1]!.trim()
-    if (header.trim().startsWith(TOKEN_PREFIX)) return header.trim()
+    if (match) return { token: match[1]!.trim(), pinnedInstance }
+    if (header.trim().startsWith(TOKEN_PREFIX)) return { token: header.trim(), pinnedInstance }
     // An Authorization header that is present but malformed is a hard failure —
     // do not silently fall through to the path segment.
-    return undefined
+    return {}
   }
 
-  // Registered by modules/mcp-token-route.ts. Undefined on the plain /mcp route.
-  const param = getRouterParam(event, 'token')
-  return param ? decodeURIComponent(param) : undefined
+  // No header: only the token-in-path form carries a credential. A connection
+  // id alone authenticates nothing.
+  return { token: pathToken, pinnedInstance }
 }
 
 /**
@@ -139,7 +177,7 @@ function extractToken(event: H3Event): string | undefined {
  * access.
  */
 export async function resolveMcpAuth(event: H3Event): Promise<McpAuth | undefined> {
-  const token = extractToken(event)
+  const { token, pinnedInstance } = extractCredential(event)
   if (!token || !token.startsWith(TOKEN_PREFIX)) return undefined
 
   // ── who this token still reaches ─────────────────────────────────────────
@@ -203,6 +241,16 @@ export async function resolveMcpAuth(event: H3Event): Promise<McpAuth | undefine
   const presented = Buffer.from(hash)
   const stored = Buffer.from(record.token_hash)
   if (presented.length !== stored.length || !timingSafeEqual(presented, stored)) {
+    return undefined
+  }
+
+  // `/mcp/<connection id>`: the URL names a connection, and the token must be
+  // bound to it. Serving the token's own connection instead would answer, under
+  // one connector's name, with another account's messages or database — the
+  // wrong-number bug a connection argument would bring back. The path id is
+  // never looked up, so a refusal says nothing about whether it exists.
+  if (pinnedInstance !== undefined && pinnedInstance !== record.instance) {
+    console.warn(`[mcp-auth] token ${record.id} refused: the URL names a different connection than the token is bound to`)
     return undefined
   }
 

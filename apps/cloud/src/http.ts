@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Billing } from './billing.ts'
 import type { CloudConfig } from './config.ts'
 import type { ConsentRegions } from './consent-region.ts'
+import type { AnalyticsErasure } from './analytics-erasure.ts'
 import type { Crm } from './crm.ts'
 import type { SelfHostUpdates } from './self-host-updates.ts'
 import { CONFIRMED_PAGE, CONFIRMED_PAGE_CSP } from './self-host-confirmed.ts'
@@ -67,7 +68,7 @@ const STRIPE_EVENTS = new Set([
   'customer.subscription.trial_will_end',
 ])
 
-export function createCloudServer(billing: Billing, crm: Crm, regions: ConsentRegions, selfHost: SelfHostUpdates, config: CloudConfig, state: { appReady: boolean }): Server {
+export function createCloudServer(billing: Billing, crm: Crm, erasure: AnalyticsErasure, regions: ConsentRegions, selfHost: SelfHostUpdates, config: CloudConfig, state: { appReady: boolean }): Server {
   const adminDigest = sha256(config.adminKey)
 
   const routes: Route[] = [
@@ -80,6 +81,7 @@ export function createCloudServer(billing: Billing, crm: Crm, regions: ConsentRe
           app: state.appReady ? 'ready' : 'waiting',
           billing: billing.configured ? 'configured' : 'unconfigured',
           crm: crm.status,
+          analyticsErasure: erasure.status,
           selfHostUpdates: selfHost.status,
         },
       }),

@@ -165,7 +165,7 @@ async function syncNow() {
           <p class="text-xs text-muted-foreground">
             Headers sync every two minutes, going back up to {{ mailbox?.limits.days ?? 365 }} days.
             Message bodies and attachments stay on your mail server and are fetched only when
-            Claude asks for them.
+            your AI assistant asks for them.
           </p>
         </div>
       </CardContent>

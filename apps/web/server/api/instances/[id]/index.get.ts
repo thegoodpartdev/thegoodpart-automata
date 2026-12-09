@@ -12,8 +12,10 @@
  *
  * `?fresh=counts` asks for message, chat and contact counts no older than a
  * couple of seconds instead of the few minutes they are otherwise cached for
- * (`getInstanceStatus`). Only the history-import screen after pairing sends it,
- * since it decides the import is over when the counts stop moving.
+ * (`getInstanceStatus`). Sent by WhatsApp's history-import screen after
+ * pairing, which decides the import is over when the counts stop moving, and
+ * by the Telegram panel for a few minutes after a link (#363), so its counts
+ * climb as sync fills the tables instead of sitting on the pre-link zeros.
  *
  * A WhatsApp connection also carries `historyLimitedByPlan`: whether its plan
  * imports only recent history, so the dashboard can say so and offer Billing

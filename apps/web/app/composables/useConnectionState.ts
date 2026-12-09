@@ -40,7 +40,7 @@ export function describeState(
     case 'postgres':
       switch (state) {
         case 'open':
-          return { label: 'Connected', variant: 'default', hint: 'Claude can query this database.' }
+          return { label: 'Connected', variant: 'default', hint: 'Your AI assistant can query this database.' }
         case 'connecting':
           return { label: 'Connecting', variant: 'secondary', hint: 'Waiting for the database to answer.' }
         case 'close':
@@ -120,7 +120,7 @@ export function describeState(
     case 'imap':
       switch (state) {
         case 'open':
-          return { label: 'Syncing', variant: 'default', hint: 'Headers sync every two minutes; bodies and attachments are fetched when Claude asks.' }
+          return { label: 'Syncing', variant: 'default', hint: 'Headers sync every two minutes; bodies and attachments are fetched when your AI assistant asks.' }
         case 'connecting':
           return { label: 'First sync', variant: 'secondary', hint: 'The first sync is under way. Recent mail appears first.' }
         case 'close':

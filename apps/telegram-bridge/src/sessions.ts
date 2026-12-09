@@ -1005,6 +1005,10 @@ export class SessionManager {
       rt.revoked = false
       rt.lastError = undefined
       clearRetry(rt)
+      // Counts read before the link (0 / 0, from the dashboard shown while the
+      // connection sat unlinked) would otherwise be served for COUNTS_TTL_MS
+      // while sync fills the tables (#363). The next `state` waits for a read.
+      this.counts.delete(rt.id)
       console.info(`[sessions] ${rt.id}: linked`)
       void sync.start()
     }
@@ -1307,7 +1311,9 @@ export class SessionManager {
    * session at a time, shared by every caller; a failed read is logged (at most
    * once a minute) and keeps the last good one. Dropped wherever synced data
    * is wiped, so a logout never reports the previous account's numbers — a
-   * read still running then writes into the dropped entry, not the new one.
+   * read still running then writes into the dropped entry, not the new one —
+   * and when linking completes, so pre-link zeros are not served while sync
+   * fills the tables (#363).
    *
    * The message count is an index-only scan on `messages_live_by_session`
    * (migration 0003) while the visibility map is current (#208); before it,

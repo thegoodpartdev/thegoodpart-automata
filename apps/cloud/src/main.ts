@@ -1,12 +1,13 @@
 import { Billing } from './billing.ts'
 import { type CloudConfig, loadConfig } from './config.ts'
 import { ConsentRegions } from './consent-region.ts'
+import { AnalyticsErasure } from './analytics-erasure.ts'
 import { Crm } from './crm.ts'
 import { syncActivityDates } from './crm-activity.ts'
 import { connect, ensureCloudSchema, waitForApp } from './db.ts'
 import { createCloudServer } from './http.ts'
 import { describeError } from './http-error.ts'
-import { consumeBillingEvents, consumeCrmEvents } from './outbox.ts'
+import { consumeAnalyticsErasureEvents, consumeBillingEvents, consumeCrmEvents } from './outbox.ts'
 import { applyPlanEntitlements, recordPlanChanges, writeEntitlementDefaults } from './plans.ts'
 import { markReconciled, snapshotRevenue } from './revenue.ts'
 import { SelfHostUpdates } from './self-host-updates.ts'
@@ -60,10 +61,11 @@ catch (error) {
 
 const billing = new Billing(sql, config.stripe, config.appUrl)
 const crm = new Crm(sql, config.brevo)
+const erasure = new AnalyticsErasure(config.posthog)
 const state = { appReady: false, stopped: false }
 const regions = new ConsentRegions(config.ipLookupUrl)
 const selfHost = new SelfHostUpdates(sql, crm, config.brevo?.selfHostList, config.brevo?.selfHostDoi)
-const server = createCloudServer(billing, crm, regions, selfHost, config, state)
+const server = createCloudServer(billing, crm, erasure, regions, selfHost, config, state)
 
 // :: accepts IPv6 and IPv4 (legacy Railway private networking is IPv6-only).
 // A host with IPv6 disabled refuses :: outright, so fall back to IPv4 there.
@@ -85,6 +87,13 @@ if (!crm.configured) {
   console.info('[cloud] BREVO_API_KEY is not set — running without the CRM sync.')
   if (config.ignoredBrevoVars.length > 0) {
     console.warn(`[cloud] ignoring ${config.ignoredBrevoVars.join(', ')}: they do nothing without BREVO_API_KEY.`)
+  }
+}
+
+if (!erasure.configured) {
+  console.info('[cloud] POSTHOG_PERSONAL_API_KEY is not set — deleted accounts are not erased from PostHog; delete their persons by hand.')
+  if (config.ignoredPosthogVars.length > 0) {
+    console.warn(`[cloud] ignoring ${config.ignoredPosthogVars.join(', ')}: they do nothing without POSTHOG_PERSONAL_API_KEY.`)
   }
 }
 
@@ -135,6 +144,8 @@ async function startWork(): Promise<void> {
   // A separate guard and cursor: a slow or paused Brevo never holds up seats
   // and cancellations, and the reverse.
   if (crm.configured) everyTick('crm', () => consumeCrmEvents(sql, crm))
+  // Own guard and cursor too: PostHog down never holds up seats or contacts.
+  if (erasure.configured) everyTick('analytics-erasure', () => consumeAnalyticsErasureEvents(sql, erasure))
   // Last-call dates, once per UTC day (crm-activity.ts). Checked every ten
   // minutes so a restart or a paused run resumes soon; the lease and the
   // finished day keep it to one run per day across replicas.

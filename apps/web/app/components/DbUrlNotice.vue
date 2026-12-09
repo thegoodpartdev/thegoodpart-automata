@@ -20,20 +20,20 @@ const copy = computed(() => {
     case 'whatsapp':
       return {
         path: 'evolution-db',
-        title: 'Claude cannot read this account\'s messages yet',
+        title: 'This account\'s messages cannot be read yet',
         description: 'Reading and searching go to your Evolution server\'s own Postgres, because Evolution\'s API cannot search message content. This app has the server\'s URL but not its database. Pairing, listing chats and sending already work.',
         placeholder: 'postgres://reader:password@host:5432/evolution',
-        success: 'Claude can now read and search this account\'s messages.',
+        success: 'Your AI assistant can now read and search this account\'s messages.',
         // Split around the one word set in monospace.
         help: ['Checked against your database before it is saved. A ', 'SELECT', '-only role is enough — this app never writes to it.'],
       }
     case 'telegram':
       return {
         path: 'telegram-db',
-        title: 'Claude cannot read this account\'s chats yet',
+        title: 'This account\'s chats cannot be read yet',
         description: 'Reading and searching go to your Telegram bridge\'s database. This app has the bridge\'s URL but not its database. Linking and sending already work.',
         placeholder: 'postgresql://user:password@host:5432/database',
-        success: 'Claude can now read and search this account\'s chats.',
+        success: 'Your AI assistant can now read and search this account\'s chats.',
         help: ['Checked against the bridge\'s ', 'telegram', ' schema before it is saved.'],
       }
     default:

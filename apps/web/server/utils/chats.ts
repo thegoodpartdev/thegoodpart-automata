@@ -9,6 +9,7 @@ import type { LidLinks } from './whatsapp-identity'
 import { canonicalJid, lidLinks, linkedJidOf, phoneNumberBehind, phoneNumberOf } from './whatsapp-identity'
 import type { GroupInfo } from './whatsapp-groups'
 import { groupNamesFor } from './whatsapp-groups'
+import { interactivePreview, viewOnceInteractive } from './whatsapp-interactive'
 import { sharedCache } from './shared-cache'
 
 /**
@@ -1208,7 +1209,10 @@ const PROTOCOL_MESSAGE_EDIT = 14
  * `ephemeralMessage` and the `viewOnceMessage*` family are deliberately absent.
  * They are transparent wrappers too, but unwrapping a view-once photo to a bare
  * `[image]` presents it as an ordinary photo, which it is not — doing that
- * honestly needs its own marker, and that is a separate decision.
+ * honestly needs its own marker, and that is a separate decision. The one
+ * exception is a view-once wrapper around a buttons/list/template/interactive
+ * message (`viewOnceInteractive`), which bots use as a carrier and which holds
+ * no photo to misrepresent.
  */
 const WRAPPER_KEYS = ['associatedChildMessage', 'editedMessage', 'documentWithCaptionMessage'] as const
 
@@ -1281,7 +1285,9 @@ function classifyContent(message: unknown, messageType?: string): NormalizedMess
       continue
     }
 
-    const wrapped = firstWrapped(payload)
+    // A view-once wrapper is looked through only around an interactive message,
+    // where bots use it as a carrier — see `viewOnceInteractive`.
+    const wrapped: Record<string, any> | undefined = firstWrapped(payload) ?? viewOnceInteractive(payload)
     if (!wrapped) break
     payload = wrapped
     unwrapped = true
@@ -1527,5 +1533,6 @@ function previewOf(message: unknown): string | undefined {
   if (m.stickerMessage) return '[sticker]'
   if (typeof m.reactionMessage?.text === 'string') return `[reaction] ${m.reactionMessage.text}`
 
-  return undefined
+  // Buttons, lists, templates and the replies to them — see `whatsapp-interactive.ts`.
+  return interactivePreview(m)
 }

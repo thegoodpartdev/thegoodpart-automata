@@ -585,7 +585,7 @@ function operatorStalledEvidence(kind: AppInstance['socket_dead_by']): string {
     case 'socket_error':
       return 'a send or group lookup failed with "Connection Closed" (Baileys\' dead-socket error)'
     case 'unacked_sends':
-      return 'two sends in a row to a person were still PENDING two minutes on, with no receipt recorded in '
+      return 'three sends in a row to a person were still PENDING ten minutes on, with no receipt recorded in '
         + '"MessageUpdate" either — nothing failed outright'
     case undefined:
       return 'its sends or group lookups failed with "Connection Closed", or its sends went unacknowledged'

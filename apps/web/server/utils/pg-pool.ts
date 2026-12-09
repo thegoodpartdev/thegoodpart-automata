@@ -172,7 +172,7 @@ function sslFor(target: PgTarget): postgres.Options<Record<string, never>>['ssl'
  * hand-written copy of these options meant a change to the pin, to `onnotice`
  * or to `prepare` could silently apply to one and not the other.
  */
-function driverOptions(target: PgTarget, options: { guard: boolean, max: number, statementTimeoutMs: number, readOnly?: boolean, jit?: boolean }) {
+function driverOptions(target: PgTarget, options: { guard: boolean, max: number, statementTimeoutMs: number, readOnly?: boolean, jit?: boolean, parallel?: boolean }) {
   const ssl = sslFor(target)
 
   if (options.guard && !target.address) {
@@ -214,6 +214,7 @@ function driverOptions(target: PgTarget, options: { guard: boolean, max: number,
       statement_timeout: options.statementTimeoutMs,
       ...(options.readOnly && { default_transaction_read_only: true }),
       ...(options.jit === false && { jit: 'off' }),
+      ...(options.parallel === false && { max_parallel_workers_per_gather: 0 }),
     },
   }
 }
@@ -271,6 +272,17 @@ export interface KeyedPoolOptions {
    */
   jit?: boolean
   /**
+   * `false` opens every session with `max_parallel_workers_per_gather = 0`.
+   *
+   * For a pool whose queries are bounded reads served by an index: a parallel
+   * plan starts its workers even where the step they serve never runs (a
+   * one-time filter), and a parallel bitmap scan holds its shared bitmap in
+   * dynamic shared memory — `/dev/shm`, which a container keeps small, so it
+   * failed on production with "could not resize shared memory segment … No
+   * space left on device". Sent as a startup parameter like `jit`.
+   */
+  parallel?: boolean
+  /**
    * Destroy a connection once one answer passes this many bytes, before the
    * driver has buffered the rest. See `pg-socket.ts`. Set by `withPg` only.
    */
@@ -314,6 +326,7 @@ function poolSpec(key: string, dsn: string, options: KeyedPoolOptions): KeyedRes
           statementTimeoutMs: options.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS,
           readOnly: options.readOnly,
           jit: options.jit,
+          parallel: options.parallel,
         }),
         idle_timeout: 30,
         max_lifetime: 60 * 30,

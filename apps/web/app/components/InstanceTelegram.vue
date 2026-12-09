@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useIntervalFn } from '@vueuse/core'
+import { useIntervalFn, useTimeoutFn } from '@vueuse/core'
 import { SendIcon } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { TELEGRAM_FULL_HISTORY_DAYS, TELEGRAM_HISTORY_MESSAGES_PER_CHAT, TELEGRAM_RECENT_HISTORY_DAYS } from '#shared/history'
@@ -61,7 +61,24 @@ interface PairingView {
 
 const id = computed(() => props.id)
 
-const { data, refresh } = await useFetch<StatusResponse>(() => `/api/instances/${id.value}`)
+/**
+ * How long after a link lands on this page the status poll asks the bridge for
+ * counts read now rather than its cached ones (#363). The bridge caches them for
+ * minutes, and the read right after the link finds the tables nearly empty, so
+ * without this the dashboard sits at 0 / 0 while sync fills them. Bounded, not
+ * "while backfill runs": a large account backfills for hours, and a fresh count
+ * per poll for all that time is what the bridge's cache exists to prevent. A
+ * just-linked account's counts are small, so these reads are cheap.
+ */
+const FRESH_COUNTS_AFTER_LINK_MS = 3 * 60 * 1000
+const freshCounts = ref(false)
+const { start: startFreshCounts } = useTimeoutFn(() => {
+  freshCounts.value = false
+}, FRESH_COUNTS_AFTER_LINK_MS, { immediate: false })
+
+const { data, refresh } = await useFetch<StatusResponse>(() => `/api/instances/${id.value}`, {
+  query: computed(() => (freshCounts.value ? { fresh: 'counts' } : {})),
+})
 
 const state = computed<ConnectionState>(() => data.value?.state ?? 'unknown')
 const connected = computed(() => state.value === 'open')
@@ -144,6 +161,10 @@ async function applyPairing(view: PairingView) {
   password.value = ''
   if (view.state !== 'open') {
     pairingError.value = view.error ?? 'Linking did not complete. Start again to get a new QR code.'
+  }
+  else {
+    freshCounts.value = true
+    startFreshCounts()
   }
   await refresh()
   if (view.state === 'open') toast.success('Telegram account linked.')
@@ -271,7 +292,7 @@ const hosted = useHosted()
           </template>
           <template v-else>
             You will scan a QR code with Telegram on your phone. Chats then sync into
-            this connection and Claude can read and send through it.
+            this connection and your AI assistant can read and send through it.
           </template>
         </CardDescription>
         <CardDescription v-else>
@@ -361,6 +382,14 @@ const hosted = useHosted()
             The code refreshes on its own. If nobody scans it within five minutes,
             start again.
           </p>
+          <!-- Refresh in setup = a new linking flow in place; a reload would end the run. -->
+          <ConnectTrouble
+            :id="id"
+            :label="data?.instance.label"
+            kind="telegram"
+            :setup="setup"
+            @restart="startPairing"
+          />
         </CardContent>
       </template>
     </Card>
@@ -425,7 +454,7 @@ const hosted = useHosted()
         </template>
         <template v-else>
           New messages sync as they arrive. Older history is fetched within this
-          connection's limits, and Claude is told when a chat's history is incomplete.
+          connection's limits, and your AI assistant is told when a chat's history is incomplete.
         </template>
         <!-- The bridge's figure — what this link actually uses, not the current
              plan, which changes nothing until the account is linked again. -->

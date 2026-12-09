@@ -110,12 +110,84 @@ reads about 8 MB/s. A vacuum you start by hand is not throttled by it
 (`VACUUM` uses `vacuum_cost_delay`, which is 0 by default), so run that one at a
 quiet hour.
 
+### Search index
+
+Migration `0010` adds full-text search over message text: the `btree_gin`
+extension, three functions (`telegram.search_segment`, `telegram.search_vector`,
+`telegram.search_query`) and the index `messages_text_fts`. Message search moves
+to it from the older trigram index `messages_text_trgm`, which migration `0011`
+then drops. On a copy of a 45-million-message table it was 3.5 GB against 7.6 GB
+for the trigram index, and searches were as fast or faster. In production, a week
+after the switch, the full-text index was 5.8 GB and the trigram index, unused by
+then, 14 GB.
+
+The migration builds the index only while `telegram.messages` is under 256 MB.
+On a larger table it would hold a write lock for the whole build (about 20
+minutes per 45 million messages on an idle server, longer under load) and a
+platform health check could restart the bridge mid-build, so it skips it: the
+bridge logs a warning at every start until the index exists, and search keeps
+using the trigram index meanwhile. Build it by hand, at a quiet hour, from a
+`psql` session (not through a pool with a statement timeout):
+
+```sql
+SET statement_timeout = 0;
+SET maintenance_work_mem = '2GB';   -- no more than the server's memory allows
+SET client_min_messages = warning;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS messages_text_fts ON telegram.messages
+  USING gin (session_id, telegram.search_vector(text)) WHERE text IS NOT NULL;
+```
+
+The functions have to exist first. Deploy the release with migration `0010` and
+build after it, or — to build before deploying — run that migration file's
+`CREATE EXTENSION` and three `CREATE OR REPLACE FUNCTION` statements yourself
+first, **copied exactly**: the index stores what `search_vector` returned when it
+was built, and a function that differs from the release's makes searches miss
+messages without any error.
+
+Have free disk for the index, its temporary files and the WAL it writes — about
+12 GB for 45 million messages. The build reads the table twice and slows the
+bridge's writes while it runs; if writes keep failing, cancel it. A build that
+fails or is cancelled leaves an invalid index under the same name, which still
+costs every write: drop it and build again.
+
+```sql
+DROP INDEX CONCURRENTLY telegram.messages_text_fts;
+```
+
+`SELECT indisvalid FROM pg_index WHERE indexrelid = 'telegram.messages_text_fts'::regclass`
+is `true` once it is ready; the app starts using it within ten minutes, on each
+bridge's database separately.
+
+Migration `0011` drops `messages_text_trgm`, but only where `messages_text_fts`
+is already valid; without either index every search would read the account's
+whole history. If you built the full-text index by hand after upgrading, the
+trigram index is still there: search no longer uses it, every insert still
+writes to it, and the bridge logs a warning at every start until it is gone.
+Drop it once the full-text index is valid, again from `psql`:
+
+```sql
+SET statement_timeout = 0;
+DROP INDEX CONCURRENTLY IF EXISTS telegram.messages_text_trgm;
+```
+
+On a busy database, dropping it this way before upgrading is also gentler than
+letting `0011` do it: the migration's plain `DROP INDEX` needs a brief exclusive
+lock on `telegram.messages`, and if it waits more than 5 seconds for one the
+bridge exits and restarts to try again. The `pg_trgm` extension stays either way
+(the older search and the WhatsApp search index use it).
+
+How search matches, once the index is used: a search word matches whole words,
+or the start of a word when it has 4 or more letters (`invoic` finds
+`invoices`), never the middle of one. Chinese, Japanese, Korean and Thai text is
+indexed as overlapping pairs of characters, so those match anywhere, with at
+least 2 characters in a row; a single such character on its own is refused.
+
 ## What syncs
 
 Private chats, bots, groups, supergroups (including forum topics) and channels —
 live, plus older history fetched in the background. Edits replace the message
-text, reactions are counted on the message, and a deleted message loses its
-text rather than staying readable.
+text, a deleted message loses its text rather than staying readable, and
+reactions are not kept.
 
 Backfill is **slow on purpose**: one page of 100 messages at a time with a pause
 of `TELEGRAM_BACKFILL_PAGE_DELAY_MS` (default 1000) between pages, newest chats
@@ -226,6 +298,35 @@ bridge without a restart. The log says
 `[sessions] <id>: client stopped reconnecting (…); rebuilding`, then
 `connected again` once it is back. Failed attempts back off from 30 seconds,
 doubling to a 10-minute cap.
+
+## More than one bridge
+
+For a deployment that has outgrown one bridge's database. The hosted service
+does this; a self-hosted install with one bridge never needs to.
+
+Run a second bridge exactly like the first, with **its own database** and its
+own `TELEGRAM_BRIDGE_ADMIN_KEY` and `TELEGRAM_SESSION_ENCRYPTION_KEY` (the
+Telegram API id and hash can be the same). Deploy both from the same release.
+Then list it on the app in `NUXT_TELEGRAM_EXTRA_BRIDGES`:
+
+```
+NUXT_TELEGRAM_EXTRA_BRIDGES=[{"name":"tg2","url":"http://telegram-2:8095","adminKey":"…","databaseUrl":"postgresql://…","newSessions":true}]
+```
+
+- `name`: short id (`a-z`, `0-9`, `-`) for logs; `default` is `NUXT_TELEGRAM_URL`.
+- `url`, `adminKey`, `databaseUrl`: as `NUXT_TELEGRAM_URL`,
+  `NUXT_TELEGRAM_ADMIN_KEY` and `NUXT_TELEGRAM_DATABASE_URL` are for the first.
+- `newSessions: true` on at most one entry sends **new** connections there;
+  without it they keep going to `NUXT_TELEGRAM_URL`. A connection stays on the
+  bridge it was created on.
+
+The app logs `[telegram] deployment bridges: …` at boot (hosts only). A
+malformed value refuses to start rather than dropping an entry: connections on
+a bridge the app no longer knows would be treated as someone else's bridge and
+stop working. For the same reason, **never remove an entry that connections
+still point at**, and don't change a bridge's address — each connection stores
+the URL it was created on. To stop using a bridge for new connections, drop its
+`newSessions`.
 
 ## Bring your own bridge
 

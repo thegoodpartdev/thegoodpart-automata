@@ -105,6 +105,10 @@ export DATABASE_SAVE_DATA_CONTACTS=true
 export DATABASE_SAVE_DATA_CHATS=true
 # The history WhatsApp hands over once, at pairing. False drops it for good.
 export DATABASE_SAVE_DATA_HISTORIC=true
+# The on-WhatsApp lookup cache ("IsOnWhatsapp"). Set explicitly: the image ships
+# .env.example as .env, which turns it on, so leaving it out still means on.
+export DATABASE_SAVE_IS_ON_WHATSAPP=true
+export DATABASE_SAVE_IS_ON_WHATSAPP_DAYS=7
 
 export CACHE_REDIS_ENABLED=true
 export CACHE_REDIS_URI=redis://127.0.0.1:$AUTOMATA_REDIS_PORT/6

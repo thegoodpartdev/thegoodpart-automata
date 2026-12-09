@@ -200,7 +200,7 @@ export function invitationEmail(p: {
     blocks: [
       eyebrow('Invitation'),
       heading(`${inviter} invited you to ${org}.`),
-      lead(`Automata lets AI tools like Claude reach WhatsApp, Telegram, email and PostgreSQL, limited to the exact chats, folders and tables an admin allows. ${org} uses it, and wants you on board.`),
+      lead(`Automata lets AI assistants like Claude and ChatGPT reach WhatsApp, Telegram, email and PostgreSQL, limited to the exact chats, folders and tables an admin allows. ${org} uses it, and wants you on board.`),
       chipCard(card.title, card.text, card.chip),
       button('Accept invitation', p.url),
       pasteLink('Button not working? Paste this link into your browser:', p.url),
@@ -375,14 +375,14 @@ export function tokenRequestEmail(p: {
     blocks: [
       eyebrow('Token request'),
       heading(`${requester} asked for a connector token.`),
-      lead(`They want to use ${connection} from Claude. Review the request on the connection’s page: you can change what the token may reach before approving it, or decline it.`),
+      lead(`They want to use ${connection} from their AI assistant. Review the request on the connection’s page: you can change what the token may reach before approving it, or decline it.`),
       rows([['From', p.requesterEmail]]),
       body('Token name: ', { strong: nameOr(p.tokenLabel, 'Untitled token') }),
       p.url && button('Review request', p.url),
       p.url && pasteLink('Button not working? Paste this link into your browser:', p.url),
       !p.url && body('Open the connection in Automata and look under Connector tokens.'),
       divider(),
-      secondary('Nothing reaches Claude until you approve. Approving doesn’t send them the token: they collect it from the same page afterwards.'),
+      secondary('Nothing reaches their AI assistant until you approve. Approving doesn’t send them the token: they collect it from the same page afterwards.'),
     ],
   }, brand)
 }

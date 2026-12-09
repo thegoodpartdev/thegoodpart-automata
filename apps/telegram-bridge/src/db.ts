@@ -90,6 +90,35 @@ export async function migrate(sql: Sql): Promise<string[]> {
 }
 
 /**
+ * Whether message search's full-text index (`messages_text_fts`, migration 0010)
+ * is usable. Migration 0010 builds it only on a small table — a large one has to
+ * be indexed by hand without blocking writes — and a by-hand
+ * `CREATE INDEX CONCURRENTLY` that failed leaves an `invalid` index behind. The
+ * app reads the index only once it is valid, and keeps the older search until
+ * then, so this decides a boot warning, nothing more.
+ */
+export async function searchIndexState(sql: Sql): Promise<'ready' | 'missing' | 'invalid'> {
+  const [row] = await sql<{ valid: boolean }[]>`
+    SELECT i.indisvalid AND i.indisready AS valid
+    FROM pg_catalog.pg_index i
+    WHERE i.indexrelid = to_regclass('messages_text_fts')`
+  if (!row) return 'missing'
+  return row.valid ? 'ready' : 'invalid'
+}
+
+/**
+ * Whether the trigram index search used before `messages_text_fts` is still
+ * there. Migration 0011 drops it only where the full-text index was already
+ * valid, so a table whose full-text index was built by hand after that boot
+ * keeps it: unused by search, still written by every insert.
+ */
+export async function trigramIndexExists(sql: Sql): Promise<boolean> {
+  const [row] = await sql<{ present: boolean }[]>`
+    SELECT to_regclass('messages_text_trgm') IS NOT NULL AS present`
+  return row?.present === true
+}
+
+/**
  * What an optional reader role for the app may see (`TELEGRAM_READER_ROLE`):
  * synced messages, and the chat and user directories **minus** `access_hash` and
  * `phone`. Unused when the app reads with the bridge's own credential.

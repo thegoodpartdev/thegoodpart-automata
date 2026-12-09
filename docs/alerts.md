@@ -83,7 +83,7 @@ What it will and will not send:
   "Stuck reconnecting".
 - So does a WhatsApp account whose **socket is dead under a live `open`**:
   every read says connected, but a send or a group lookup failed with
-  `Connection Closed`, or two sends in a row to a person were never
+  `Connection Closed`, or three sends in a row to a person were never
   acknowledged by WhatsApp, and Evolution has not reopened the socket (nor
   received a message) since. The
   connection is marked stuck from the next read. Being stuck is inferred, not

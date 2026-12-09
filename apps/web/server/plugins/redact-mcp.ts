@@ -9,7 +9,8 @@
  *
  * `originalUrl` is set by h3 at app entry and is never used for routing, so
  * rewriting it here is safe: the router still matches on `event.path` and
- * `getRouterParam(event, 'token')` still resolves.
+ * `getRouterParam(event, 'segment')` still resolves. (The connection-id form
+ * `/mcp/<connection id>` is redacted too — not a secret, but one rule is simpler.)
  *
  * Wire any error reporter you add (Sentry, etc.) through `redactPath` /
  * `redactHeaders` from server/utils/redact.ts as well.

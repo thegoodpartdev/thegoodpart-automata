@@ -4,7 +4,8 @@
  * (ConnectionCreateForm), then on to the new connection's page, where pairing
  * and tokens live.
  */
-const kind = ref<InstanceKind | undefined>()
+// `?kind=` preselects a connector: "Delete and try again" lands here with the one just removed.
+const kind = ref<InstanceKind | undefined>(kindFromQuery(useRoute().query.kind))
 
 async function opened(instance: { id: string }) {
   await navigateTo(`/instances/${instance.id}`)
@@ -22,7 +23,7 @@ async function opened(instance: { id: string }) {
         Add a connection
       </h1>
       <p class="mt-1 text-sm text-muted-foreground">
-        Each connection gets its own Claude connector, and each connector token
+        Each connection gets its own connector, and each connector token
         reaches exactly one connection.
       </p>
     </div>

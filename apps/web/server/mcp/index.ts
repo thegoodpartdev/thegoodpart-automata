@@ -1,12 +1,15 @@
 /**
- * Default MCP handler. Applies to both routes:
+ * Default MCP handler. Applies to every route:
  *
- *   POST /mcp            Authorization: Bearer <token>
- *   POST /mcp/<token>    path-segment fallback, registered by
- *                        modules/mcp-token-route.ts
+ *   POST /mcp                  Authorization: Bearer <token>
+ *   POST /mcp/<connection id>  Authorization: Bearer <token>, token bound to
+ *                              that connection — one URL per connector
+ *   POST /mcp/<token>          path-segment fallback for header-less clients
+ *
+ * The last two are registered by modules/mcp-token-route.ts.
  *
  * `middleware` runs inside the route handler, after routing (so
- * `getRouterParam(event, 'token')` is populated) and before any tool is
+ * `getRouterParam(event, 'segment')` is populated) and before any tool is
  * registered. Returning a `Response` short-circuits — nothing downstream runs.
  */
 export default defineMcpHandler({

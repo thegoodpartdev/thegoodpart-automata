@@ -91,8 +91,8 @@ function clearFilters() {
         </h1>
         <p class="text-sm text-muted-foreground">
           {{ isAdmin
-            ? 'Each connection gets its own Claude connector.'
-            : 'The connections you created or were assigned. Each one gets its own Claude connector.' }}
+            ? 'Each connection gets its own connector.'
+            : 'The connections you created or were assigned. Each one gets its own connector.' }}
         </p>
       </div>
 

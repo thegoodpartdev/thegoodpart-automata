@@ -64,22 +64,22 @@ interface KindCard {
 const kindCards: Record<InstanceKind, KindCard> = {
   whatsapp: {
     title: 'WhatsApp account',
-    description: 'Pair a phone by scanning a QR code. Claude can read and send messages.',
+    description: 'Pair a phone by scanning a QR code. Your AI assistant can read and send messages.',
     icon: MessageCircleIcon,
   },
   telegram: {
     title: 'Telegram account',
-    description: 'Link your account by scanning a QR code. Claude can read and send messages.',
+    description: 'Link your account by scanning a QR code. Your AI assistant can read and send messages.',
     icon: SendIcon,
   },
   postgres: {
     title: 'PostgreSQL database',
-    description: 'Point Claude at a database with a connection string or its parameters. Read-only by default.',
+    description: 'Point your AI assistant at a database with a connection string or its parameters. Read-only by default.',
     icon: DatabaseIcon,
   },
   imap: {
     title: 'Email (IMAP)',
-    description: 'Connect a mailbox with its IMAP login. Claude can list, search and read email and its attachments.',
+    description: 'Connect a mailbox with its IMAP login. Your AI assistant can list, search and read email and its attachments.',
     icon: MailIcon,
   },
 }
@@ -121,22 +121,22 @@ const groups: {
     soon: [
       {
         title: 'MySQL',
-        description: 'Point Claude at a MySQL or MariaDB database with a connection string.',
+        description: 'Point your AI assistant at a MySQL or MariaDB database with a connection string.',
         icon: DatabaseIcon,
       },
       {
         title: 'SQLite',
-        description: 'Point Claude at a SQLite database file.',
+        description: 'Point your AI assistant at a SQLite database file.',
         icon: HardDriveIcon,
       },
       {
         title: 'MongoDB',
-        description: 'Point Claude at a MongoDB deployment with a connection string.',
+        description: 'Point your AI assistant at a MongoDB deployment with a connection string.',
         icon: LeafIcon,
       },
       {
         title: 'DynamoDB',
-        description: 'Point Claude at DynamoDB tables in an AWS account.',
+        description: 'Point your AI assistant at DynamoDB tables in an AWS account.',
         icon: CloudIcon,
       },
     ],
@@ -159,7 +159,7 @@ const serverUrl = ref('')
 const serverKey = ref('')
 // Optional even with a server: it only buys reading. Pairing and sending work
 // without it, and asking for a database credential up front would be a poor
-// trade for someone who only wants Claude to send.
+// trade for someone who only wants the assistant to send.
 const serverDbUrl = ref('')
 
 // WhatsApp: ask for the full history at pairing. Off by default for everyone.
@@ -185,7 +185,7 @@ const imap = ref<ImapCredentials>(emptyImapCredentials())
 type BridgeReadiness = 'absent' | 'ready' | 'unconfigured' | 'unreachable'
 const telegramReadiness = ref<BridgeReadiness>()
 
-watch(kind, async (picked) => {
+async function checkTelegramReadiness(picked: InstanceKind | undefined) {
   if (picked !== 'telegram') return
   telegramReadiness.value = undefined
   try {
@@ -195,7 +195,12 @@ watch(kind, async (picked) => {
   catch {
     // Unknown (left undefined) is not a refusal: the create call still answers for itself.
   }
-})
+}
+watch(kind, checkTelegramReadiness)
+// A kind preselected by the page (`?kind=`, after "Delete and try again") never
+// changes, so the watch above never fires for it. Asked on mount, not during
+// SSR, where the request would carry no session.
+onMounted(() => checkTelegramReadiness(kind.value))
 
 // Only the deployment's bridge is blocked; a user's own bridge is theirs to set
 // up, and the create call reports its state.
@@ -494,7 +499,7 @@ async function create() {
                   placeholder="postgresql://user:password@host:5432/database"
                 />
                 <p class="text-xs text-muted-foreground">
-                  Your bridge's database. Claude needs it to <span class="font-medium">read and
+                  Your bridge's database. The assistant needs it to <span class="font-medium">read and
                   search</span> chats; linking and sending work without it, and you can add it later.
                 </p>
               </div>
@@ -560,7 +565,7 @@ async function create() {
                   placeholder="postgres://reader:password@host:5432/evolution"
                 />
                 <p class="text-xs text-muted-foreground">
-                  Your Evolution server's own Postgres. Claude needs it to
+                  Your Evolution server's own Postgres. The assistant needs it to
                   <span class="font-medium">read and search</span> messages —
                   Evolution's API cannot search message content. Pairing, listing
                   chats and sending all work without it, and you can add it later.
@@ -619,7 +624,7 @@ async function create() {
             Connect with a role that can do only what you need.
           </p>
           <p class="mt-1 text-muted-foreground">
-            Per-token table allowlists keep Claude inside the tables you choose,
+            Per-token table allowlists keep your AI assistant inside the tables you choose,
             but the real boundary is the database role: a role that can read
             everything can be talked into reading everything. Create a role with
             <span class="font-mono">GRANT SELECT</span> on just the tables you
@@ -635,7 +640,7 @@ async function create() {
             without changing your main password. Microsoft 365 and Outlook.com no
             longer accept passwords over IMAP and cannot be connected this way.
             Headers sync here; message bodies and attachments are fetched from your
-            mail server only when Claude asks, and never stored.
+            mail server only when your AI assistant asks, and never stored.
           </p>
         </template>
         <template v-else-if="kind === 'telegram'">

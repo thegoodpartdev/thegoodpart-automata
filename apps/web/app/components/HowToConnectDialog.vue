@@ -4,6 +4,8 @@ import { KeyRoundIcon } from '@lucide/vue'
 const props = defineProps<{
   open: boolean
   kind: InstanceKind
+  /** The connection the token is bound to; part of the connector URL. */
+  instanceId: string
   /** The token's name, so the dialog says which one it is describing. */
   label?: string
   scope?: TokenScope
@@ -51,7 +53,7 @@ const known = computed(() => Boolean(props.token))
         </Button>
       </div>
 
-      <ConnectInstructions :kind="kind" :token="token" />
+      <ConnectInstructions :kind="kind" :instance-id="instanceId" :token="token" />
 
       <DialogFooter>
         <Button @click="emit('update:open', false)">

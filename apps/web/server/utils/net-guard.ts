@@ -227,6 +227,13 @@ async function ownTargets(): Promise<OwnTarget[]> {
   if (config.evolutionDatabaseUrl) sources.push({ raw: config.evolutionDatabaseUrl, what: 'Evolution\'s database', defaultPort: 5432 })
   if (config.telegramUrl) sources.push({ raw: config.telegramUrl, what: 'this app\'s Telegram bridge', defaultPort: 80 })
   if (config.telegramDatabaseUrl) sources.push({ raw: config.telegramDatabaseUrl, what: 'the Telegram bridge\'s database', defaultPort: 5432 })
+  // Extra bridges (hosted: NUXT_TELEGRAM_EXTRA_BRIDGES) are ours exactly as the
+  // primary is. A malformed list refuses to start at boot; should it ever throw
+  // here instead, the throw fails the check closed — never skipped.
+  for (const bridge of deploymentTelegramBridges().slice(1)) {
+    sources.push({ raw: bridge.url, what: `this app's Telegram bridge "${bridge.name}"`, defaultPort: 80 })
+    if (bridge.databaseUrl) sources.push({ raw: bridge.databaseUrl, what: `the database of Telegram bridge "${bridge.name}"`, defaultPort: 5432 })
+  }
 
   const targets: OwnTarget[] = []
   let complete = true

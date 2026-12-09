@@ -50,8 +50,11 @@ import { accountDeletedNoticeEmail } from '../emails/account'
  * Not reached, by decision (`docs/billing.md` "Data deletion requests"):
  * Evolution's `"IsOnWhatsapp"` cache is server-wide with no `instanceId`, so
  * nothing ties its rows to a connection, and the message-DB connection is
- * read-only — writing to Evolution's tables from here would break that rule for
- * one cache row. PostHog persons, backups and logs are outside the app too.
+ * read-only — writing to Evolution's tables from here would break that rule.
+ * Its rows are bounded by age in Evolution instead (hourly purge since fork
+ * 3.4.0, evolution-api-reforged#99). The PostHog person goes through the cloud
+ * service's `analytics-erasure` consumer on `user.deleted`; backups and logs
+ * age out.
  */
 
 export type DeletionMode = 'account' | 'account-and-org' | 'blocked'

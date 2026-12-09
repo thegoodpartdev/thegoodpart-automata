@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { TriangleAlertIcon } from '@lucide/vue'
 
-const props = defineProps<{ token: string | null, kind: InstanceKind, scope?: TokenScope, tools?: readonly McpToolInfo[] }>()
+const props = defineProps<{ token: string | null, kind: InstanceKind, instanceId: string, scope?: TokenScope, tools?: readonly McpToolInfo[] }>()
 const emit = defineEmits<{ close: [] }>()
 
 const open = computed({
@@ -48,7 +48,7 @@ const open = computed({
         <span class="text-muted-foreground">Scope:</span> {{ describeScope(scope, kind, tools) }}
       </p>
 
-      <ConnectInstructions :kind="kind" :token="token" />
+      <ConnectInstructions :kind="kind" :instance-id="instanceId" :token="token" />
 
       <DialogFooter>
         <Button @click="emit('close')">

@@ -125,7 +125,7 @@ function choose(next: Method) {
       Sign in
     </h1>
     <p class="mt-1 text-sm text-muted-foreground">
-      {{ step === 'password' ? 'Connect WhatsApp and databases to Claude.' : 'Two-factor authentication is on for this account.' }}
+      {{ step === 'password' ? 'Connect WhatsApp, Telegram, email and databases to your AI assistant.' : 'Two-factor authentication is on for this account.' }}
     </p>
 
     <form v-if="step === 'password'" class="mt-8 space-y-4" @submit.prevent="submit">

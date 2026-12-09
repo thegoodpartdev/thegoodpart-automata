@@ -20,6 +20,11 @@ import { z } from 'zod'
  * `ignoredBrevoVars`). With the key set, both lists are required and must
  * differ — a key without the marketing list would quietly drop consent people
  * gave.
+ *
+ * **`POSTHOG_PERSONAL_API_KEY` switches PostHog erasure on** (deleted accounts'
+ * persons removed from product analytics), same pattern: without it,
+ * `POSTHOG_PROJECT_ID` / `POSTHOG_API_URL` are ignored and named at boot; with
+ * it, the project id is required.
  */
 const schema = z.object({
   CLOUD_ADMIN_KEY: z.string().min(24, 'use at least 24 characters (openssl rand -hex 24)'),
@@ -47,6 +52,13 @@ const schema = z.object({
   // The IP lookup that decides where the signup page's marketing box may start
   // ticked (consent-region.ts). Defaults to RevBull's zip-prepop service.
   IP_LOOKUP_URL: z.string().url().refine(url => /^https?:\/\//i.test(url), 'must be http or https').optional(),
+  // Erasing deleted accounts from PostHog (analytics-erasure.ts). The key
+  // switches it on and needs the project id beside it.
+  POSTHOG_PERSONAL_API_KEY: z.string().min(1).optional(),
+  POSTHOG_PROJECT_ID: z.string().regex(/^\d+$/, 'must be a numeric PostHog project id').optional(),
+  // PostHog's app host, never the ingestion proxy (r.getautomata.app), which
+  // only forwards event capture.
+  POSTHOG_API_URL: z.string().url().refine(url => /^https:\/\//i.test(url), 'must be https').optional(),
   // Only for pointing the sync at a local stub while testing failure handling.
   BREVO_API_URL: z.string().url().refine(url => /^https?:\/\//i.test(url), 'must be http or https').optional(),
   CLOUD_PORT: z.coerce.number().int().min(1).max(65535).optional(),
@@ -80,6 +92,13 @@ export interface BrevoSettings {
   selfHostDoi?: { templateId: number, redirectUrl: string }
 }
 
+export interface PosthogSettings {
+  apiKey: string
+  /** Without a trailing slash, e.g. https://us.posthog.com. */
+  apiUrl: string
+  projectId: string
+}
+
 export interface CloudConfig {
   adminKey: string
   databaseUrl: string
@@ -92,6 +111,10 @@ export interface CloudConfig {
   ignoredBrevoVars: string[]
   /** Absent when the service runs without the CRM sync. */
   brevo?: BrevoSettings
+  /** Absent when deleted accounts are not erased from PostHog. */
+  posthog?: PosthogSettings
+  /** `POSTHOG_*` values set without `POSTHOG_PERSONAL_API_KEY`, so not used. Logged at boot. */
+  ignoredPosthogVars: string[]
   /** zip-prepop's `POST /zip`. */
   ipLookupUrl: string
   port: number
@@ -101,6 +124,7 @@ const STRIPE_VARS = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE
 const BREVO_VARS = ['BREVO_API_KEY', 'BREVO_PRODUCT_LIST', 'BREVO_MARKETING_LIST'] as const
 /** Optional Brevo settings: ignored (and named at boot) without the key, never required by it. */
 const BREVO_OPTIONAL_VARS = ['BREVO_SELF_HOST_LIST', 'BREVO_SELF_HOST_DOI_TEMPLATE', 'BREVO_SELF_HOST_REDIRECT_URL'] as const
+const POSTHOG_VARS = ['POSTHOG_PROJECT_ID', 'POSTHOG_API_URL'] as const
 /** Where Brevo sends a self-hoster who confirmed, unless BREVO_SELF_HOST_REDIRECT_URL says otherwise. */
 export const DEFAULT_SELF_HOST_REDIRECT_URL = 'https://billing.getautomata.app/self-host/confirmed'
 
@@ -138,6 +162,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CloudConfig {
   if (brevoOn && e.BREVO_SELF_HOST_DOI_TEMPLATE !== undefined && e.BREVO_SELF_HOST_LIST === undefined) {
     incomplete.push('  BREVO_SELF_HOST_LIST: set it too — BREVO_SELF_HOST_DOI_TEMPLATE asks people to confirm joining that list')
   }
+  const posthogOn = e.POSTHOG_PERSONAL_API_KEY !== undefined
+  if (posthogOn && e.POSTHOG_PROJECT_ID === undefined) {
+    incomplete.push('  POSTHOG_PROJECT_ID: set it too — POSTHOG_PERSONAL_API_KEY turns PostHog erasure on, and it needs the project (unset the key to run without it)')
+  }
   if (incomplete.length > 0) {
     throw new Error(`cloud cannot start. Fix these environment variables:\n${incomplete.join('\n')}`)
   }
@@ -171,6 +199,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CloudConfig {
         }
       : undefined,
     ignoredBrevoVars: brevoOn ? [] : [...brevoSet],
+    posthog: posthogOn
+      ? {
+          apiKey: e.POSTHOG_PERSONAL_API_KEY!,
+          apiUrl: (e.POSTHOG_API_URL ?? 'https://us.posthog.com').replace(/\/+$/, ''),
+          projectId: e.POSTHOG_PROJECT_ID!,
+        }
+      : undefined,
+    ignoredPosthogVars: posthogOn ? [] : POSTHOG_VARS.filter(name => e[name] !== undefined),
     ipLookupUrl: e.IP_LOOKUP_URL ?? 'https://api.revbull-services.com/ip-to-zip/zip',
     port: e.CLOUD_PORT ?? e.PORT ?? 8096,
   }

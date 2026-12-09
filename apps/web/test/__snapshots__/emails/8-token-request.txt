@@ -5,7 +5,7 @@ TOKEN REQUEST
 
 Sam Lee asked for a connector token.
 
-They want to use Sales WhatsApp from Claude. Review the request on the connection’s page: you can change what the token may reach before approving it, or decline it.
+They want to use Sales WhatsApp from their AI assistant. Review the request on the connection’s page: you can change what the token may reach before approving it, or decline it.
 
 From: sam@example.com
 
@@ -18,7 +18,7 @@ https://mcp.getautomata.app/instances/SAMPLE-id
 
 ---
 
-Nothing reaches Claude until you approve. Approving doesn’t send them the token: they collect it from the same page afterwards.
+Nothing reaches their AI assistant until you approve. Approving doesn’t send them the token: they collect it from the same page afterwards.
 
 --
 You’re getting this because you manage Sales WhatsApp in Acme on Automata.

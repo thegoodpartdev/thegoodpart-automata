@@ -30,15 +30,21 @@
 5. Add it to your AI assistant. The dialog shown when a token is created, and
    the **How to connect** dialog, have a tab per assistant: **Claude** (Claude.ai
    and Desktop: Settings → Customize → Connectors → Add → Add custom connector,
-   the `/mcp` URL, No sign-in, and an `Authorization: Bearer <token>` request
-   header, or the token URL where Request headers isn't offered yet; Claude
-   Code: `claude mcp add --transport http <name> <app-url>/mcp --header
-   "Authorization: Bearer <token>"`), **Grok Bot** and
+   the connection's `/mcp/<connection id>` URL, No sign-in, and an
+   `Authorization: Bearer <token>` request header, or the token URL where
+   Request headers isn't offered yet; Claude Code: `claude mcp add --transport
+   http <name> <app-url>/mcp/<connection id> --header "Authorization: Bearer
+   <token>"`), **Grok Bot** and
    **Meta Muse** (asked in a chat; the token goes into their secure key prompt,
-   sent as `Authorization: Bearer`), **ChatGPT** (Plugins → Add custom MCP
-   server, the token URL, No authentication), and **Other** (`Authorization:
+   sent as `Authorization: Bearer`), **ChatGPT** (Settings → Plugins → Browse Directory →
+   Add → Add Custom MCP Server, the token URL, No authentication), and **Other** (`Authorization:
    Bearer` header first, then the token URL, the MCP Inspector). The browser remembers
    the last tab picked, so the next token opens on it.
+   The header URL carries the connection id because Claude refuses to add a
+   second connector with a URL it already has — with one shared `/mcp`, only one
+   Automata connection fit in a Claude account. The token must be bound to the
+   connection the URL names, else 401. Plain `/mcp` still works for connectors
+   set up before; the token alone decides the connection there.
    The header is the recommended form: the token URL (`/mcp/<token>`) ends up
    in the assistant's settings, history and logs, so it is the fallback for
    assistants that cannot send a header — ChatGPT, and Claude.ai organizations
@@ -150,12 +156,19 @@ Limits and options worth knowing:
   two characters, as does the `text` of `search-emails`. Both message searches
   return up to 100 matches (default 20), and take at most 10 words of at most
   100 characters each (500 characters in all).
+- `search-telegram-messages` matches whole words, or the start of a word for
+  search words of 4+ letters ("invoic" finds "invoices"), never the middle of
+  one. Chinese, Japanese, Korean and Thai match anywhere in the text, with at
+  least 2 characters in a row; a single such character on its own is refused.
+  The same rules apply to the Telegram Messages table's search box.
 - `run-query` holds at most 8 MiB of results; a larger answer is refused (413)
   rather than cut, so select narrower columns or fewer rows.
 - `read-telegram-messages` leaves deleted and service messages (joins, pins,
   title changes) out unless called with `includeDeleted: true` or
   `includeService: true`, and counts what it left out as `deletedExcluded` and
-  `serviceMessagesExcluded`. A group later upgraded to a supergroup names the
+  `serviceMessagesExcluded`. Its counts stop at 5,000 messages: past that,
+  `totalMatching` is a lower bound marked `totalAtLeast` (and the excluded
+  counts `excludedAtLeast`). A group later upgraded to a supergroup names the
   new chat in `migratedTo`.
 - `read-email` fetches at most 2 MiB of a body from the mail server; anything
   past that is cut before `maxChars` applies.

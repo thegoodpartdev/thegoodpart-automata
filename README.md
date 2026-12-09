@@ -135,6 +135,48 @@ Every connector token is bound to exactly one connection and can do only what it
 
 Details: <https://www.getautomata.app/docs/permissions>.
 
+## PostgreSQL MCP server with per-table permissions
+
+Automata's PostgreSQL connector is a remote MCP server for Claude, ChatGPT,
+Cursor and other clients that support streamable HTTP, hosted at
+`https://mcp.getautomata.app/mcp` or self-hosted on your own domain.
+
+- **Table allowlists.** A token can be limited to listed tables. Every
+  statement's query plan is checked against that list before a row is read,
+  and `list-tables` shows only tables in scope.
+- **Read-only by default.** New PostgreSQL tokens start read-only. Queries run
+  one statement at a time in a read-only transaction, and `run-query` with
+  `explain: true` returns the plan without running the query.
+- **Writes only when granted.** `run-statement` takes one `INSERT`, `UPDATE`,
+  `DELETE` or `MERGE` and rolls it back if it would exceed a row cap. A token
+  without it cannot write.
+- **The database role is the real boundary.** Connect with a
+  [least-privilege role](https://www.getautomata.app/docs/connections/postgresql),
+  never a superuser.
+- **MIT-licensed**, hosted or self-hosted.
+
+More: [PostgreSQL MCP server](https://www.getautomata.app/postgres-mcp) ·
+[best PostgreSQL MCP servers compared](https://www.getautomata.app/blog/best-postgresql-mcp-servers).
+
+## IMAP MCP server for Gmail, iCloud, Fastmail, Zoho and Yahoo
+
+Automata's email connector is a read-only IMAP MCP server. It signs in with an
+IMAP username and an app password; presets fill in the server for Gmail,
+iCloud, Fastmail, Zoho and Yahoo, and any other IMAP server can be entered by
+hand.
+
+- **Read and search, never send.** The AI can list folders, list, search and
+  read email, and fetch attachments. The connection has no SMTP credentials,
+  so it cannot send; at most it saves a draft for you to review.
+- **Folder scoping.** A token can be limited to listed folders.
+- **Not the Gmail API.** Gmail connects over IMAP with an app password (2-Step
+  Verification on), not through Google OAuth. Microsoft 365 and Outlook.com
+  cannot be connected, because Microsoft requires OAuth for IMAP.
+- Works on the hosted version or a self-hosted deployment.
+
+More: [email connection docs](https://www.getautomata.app/docs/connections/email) ·
+[connect Claude to email](https://www.getautomata.app/blog/how-to-connect-claude-to-email).
+
 ## MCP tools
 
 Automata has 26 MCP tools; a connection only exposes the tools for its kind. Full reference: <https://www.getautomata.app/docs/reference/mcp-tools>.
@@ -308,14 +350,16 @@ built from it. See [Self-hosting](docs/self-hosting.md).
 2. On its dashboard, create a **connector token** and choose what it may reach.
 3. Add the connector URL to your AI client:
    - **Claude:** open **Settings → Customize → Connectors → Add → Add custom
-     connector**, paste the `/mcp` URL, choose **No sign-in**, and under
+     connector**, paste the connection's URL (`/mcp/<connection id>`, shown in
+     the token dialog — one URL per connection, since Claude won't add the same
+     URL twice), choose **No sign-in**, and under
      **Request headers** add `Authorization` with the value `Bearer <token>`.
      Request headers is still rolling out; without it, paste the connector URL
      (`/mcp/<token>`) instead. In a Team or Enterprise organization every member
      uses that one token. For Claude Code:
-     `claude mcp add --transport http <name> <app-url>/mcp --header "Authorization: Bearer <token>"`.
-   - **ChatGPT:** turn on developer mode (**Settings → Apps & Connectors →
-     Advanced settings**), create a custom connector, paste the connector URL
+     `claude mcp add --transport http <name> <app-url>/mcp/<connection id> --header "Authorization: Bearer <token>"`.
+   - **ChatGPT:** open **Settings → Plugins → Browse Directory**, click
+     **Add → Add Custom MCP Server**, paste the connector URL
      (the `/mcp/<token>` form, since ChatGPT cannot set a header) and choose no
      authentication. Guide:
      [ChatGPT](https://www.getautomata.app/blog/how-to-connect-chatgpt-to-whatsapp).

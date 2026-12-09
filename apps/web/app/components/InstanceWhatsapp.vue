@@ -365,15 +365,26 @@ function restartPairing() {
 }
 
 /**
- * "Scan not working?" under the QR (#258). A scan that fails on the phone —
- * camera app instead of WhatsApp, device limit, VPN or network, WhatsApp's
- * cooldown on linking —
- * sends us nothing, so the page cannot tell the user what went wrong; all it
- * can do is list the usual causes. Collapsed at first so the code stays the
- * focus, opened once by itself after a couple of minutes with no scan. Opened
- * only once: a user who closed it has read it.
+ * "Having trouble connecting?" under the QR (ConnectTrouble.vue, #386). A scan
+ * that fails on the phone sends us nothing, so the page cannot tell the user
+ * what went wrong; it offers what gets people through instead — refresh, then
+ * delete and try again. Collapsed at first so the code stays the focus, opened
+ * once by itself after a couple of minutes with no scan. Opened only once: a
+ * user who closed it has read it.
  */
 const SCAN_HELP_AFTER_MS = 2 * 60 * 1000
+
+/**
+ * Refresh inside first-run setup: a page reload would end the run, so start
+ * pairing over in place — drop the code on screen and the polled state, re-read
+ * status, and poll for a fresh QR.
+ */
+async function restartInSetup() {
+  qr.value = null
+  polledState.value = null
+  restartPairing()
+  await refresh()
+}
 const scanHelpOpen = ref(false)
 let scanHelpAutoOpened = false
 watch(now, () => {
@@ -536,39 +547,14 @@ const importHistory = () => backToPairing(
           Or enter code <code class="font-mono font-medium">{{ qr.pairingCode }}</code> on your phone.
         </p>
 
-        <details
-          class="w-full max-w-sm rounded-md border p-3 text-sm"
-          :open="scanHelpOpen"
-          @toggle="scanHelpOpen = ($event.target as HTMLDetailsElement).open"
-        >
-          <summary class="cursor-pointer font-medium">
-            Scan not working?
-          </summary>
-          <ul class="mt-2 list-disc space-y-1.5 pl-5 text-muted-foreground">
-            <li>
-              Scan from WhatsApp's Linked devices screen, not with the camera app.
-              A camera reads the code but can't link anything.
-            </li>
-            <li>Make sure WhatsApp is up to date and the phone is online.</li>
-            <li>
-              Turn off any VPN or data saver on the phone, or switch between Wi-Fi
-              and mobile data.
-            </li>
-            <li>
-              WhatsApp allows a limited number of linked devices. If Linked devices
-              already lists several, remove one you don't use and scan again.
-            </li>
-            <li>
-              Each code lasts under a minute and a new one replaces it here by itself.
-              Scan the one on screen now.
-            </li>
-            <li>
-              If WhatsApp says it couldn't link the device, stop and try again in a few
-              hours. WhatsApp limits how often a number can link devices, and more
-              attempts can extend the wait.
-            </li>
-          </ul>
-        </details>
+        <ConnectTrouble
+          :id="id"
+          v-model:open="scanHelpOpen"
+          :label="data?.instance.label"
+          kind="whatsapp"
+          :setup="setup"
+          @restart="restartInSetup"
+        />
 
         <p v-if="removalMinutes !== undefined && removalMinutes > 0" class="max-w-sm text-center text-xs text-muted-foreground">
           A connection that isn't paired within an hour of being created is removed automatically.

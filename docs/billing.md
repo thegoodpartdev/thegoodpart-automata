@@ -163,7 +163,7 @@ UPDATE app.organizations SET max_connections = NULL, max_tokens = NULL, max_memb
 
 ## Account events
 
-On the hosted deployment the web app also records account and organization changes in `app.hosted_events`. The cloud service reads them. Billing acts on membership changes (to bill seats) and on deleted organizations (to cancel what they were paying for). The CRM sync acts on signups, email and membership changes, plan changes, and deleted accounts. Product analytics (PostHog) will read the same rows later; tool-call telemetry and its reasons are never among them. The changes recorded:
+On the hosted deployment the web app also records account and organization changes in `app.hosted_events`. The cloud service reads them. Billing acts on membership changes (to bill seats) and on deleted organizations (to cancel what they were paying for). The CRM sync acts on signups, email and membership changes, plan changes, and deleted accounts. PostHog erasure acts on deleted accounts and organizations. Tool-call telemetry and its reasons are never among these rows. The changes recorded:
 - signups, email changes and account deletions;
 - organizations created and deleted;
 - members joining, leaving and changing role;
@@ -186,11 +186,12 @@ When someone asks for their data to be erased (GDPR Art. 17), ask them to delete
 - the account, its sessions, two-factor factors, connector tokens, token tool-call history, pending verifications and password resets;
 - when they were the organization's only member: the organization, its invitations and every connection. A WhatsApp connection is deleted on Evolution too, with its messages, chats and contacts; a Telegram connection's bridge session is deleted with its synced chats; an IMAP connection's synced headers go with it;
 - their Brevo contact (the CRM consumer deletes it within about 15 seconds of the `user.deleted` event);
+- their PostHog person, with its events, and the name on their organization's PostHog group when the organization went too (see [Erasure from PostHog](#erasure-from-posthog)). Only when `POSTHOG_PERSONAL_API_KEY` is set on the cloud service; otherwise delete the person in PostHog by hand, searching by the user id;
 - **personal data in `app.hosted_events`.** The rows stay, since every consumer keeps its place in them with a cursor, but in the same transaction as the deletion `user.signed_up` loses `email` and `name`, `user.email_changed` loses `from` and `to`, and, when the organization went too, `org.created` loses `name`.
 
 **Not done, by hand or not at all:**
 
-- **Evolution's `"IsOnWhatsapp"` cache.** Evolution keeps one table of every number any account on the server looked up, with no column naming the account. Nothing links its rows to the deleted connection, and the app only ever reads Evolution's database. Rows for numbers the account looked up cannot be told apart from other accounts' lookups. The account's own number can be removed by hand. Ask the requester for it (the connection, and the number Evolution recorded on it, are gone by now):
+- **Evolution's `"IsOnWhatsapp"` cache.** Evolution keeps one table of numbers seen by any account on the server: contacts (including every contact a history import brings in at pairing), message senders, group participants and number lookups. No column names the account, so nothing links a row to the deleted connection, and the app only ever reads Evolution's database. The contacts' numbers are those people's data, not the requester's, and cannot be traced back to the account, so they are not part of the request. What bounds them is age: Evolution reads only rows refreshed within `DATABASE_SAVE_IS_ON_WHATSAPP_DAYS` (7), and since fork 3.4.0 deletes older ones every hour ([evolution-api-reforged#99](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/99)). The requester's own number is theirs: remove it by hand if they give it to you (the connection, and the number Evolution recorded on it, are gone by now):
 
   ```sql
   SELECT "remoteJid", "jidOptions" FROM "IsOnWhatsapp"
@@ -199,7 +200,6 @@ When someone asks for their data to be erased (GDPR Art. 17), ask them to delete
   ```
 
   It is a cache: a later lookup of the number writes the row again.
-- **PostHog.** Their person (and the organization group, if it went) stays in PostHog. Delete the person in PostHog by hand: search by email or by the user id.
 - **Backups and logs.** Railway keeps daily Postgres backups for 6 days, and logs for as long as the plan's log retention. Neither can be edited; the data ages out of both.
 
 **Checking.** Nothing should come back from either query:
@@ -227,7 +227,7 @@ An address the account changed away from appears only under `from`/`to` of `user
 
 The cloud service keeps revenue numbers in Postgres, so they can be queried and joined with `app` without asking Stripe. Two tables in the `cloud` schema:
 
-**`cloud.stripe_subscriptions`**: one row per Stripe subscription, keyed on its Stripe id. Every time the service re-reads a customer's subscriptions (on each webhook and in the hourly reconcile) it upserts what it read, in the same transaction that writes the plan columns. That costs no extra Stripe calls, except one per coupon Stripe did not expand. The table is therefore never more than about an hour behind Stripe, even if a webhook is lost. The reconcile also runs a minute after each boot. Rows are never deleted: canceled subscriptions are what trial conversion and churn are counted from.
+**`cloud.stripe_subscriptions`**: one row per Stripe subscription, keyed on its Stripe id. Every time the service re-reads a customer's subscriptions (on each webhook and in the hourly reconcile) it upserts what it read, in the same transaction that writes the plan columns. That costs no extra Stripe calls, except one per coupon Stripe did not expand, and an invoice read for each subscription not yet known to have been paid (below). The table is therefore never more than about an hour behind Stripe, even if a webhook is lost. The reconcile also runs a minute after each boot. Rows are never deleted: canceled subscriptions are what trial conversion and churn are counted from.
 
 | Column | Meaning |
 | --- | --- |
@@ -238,6 +238,8 @@ The cloud service keeps revenue numbers in Postgres, so they can be queried and 
 | `period_amount` | every item's unit amount × quantity for one period, before discounts, in cents |
 | `items` | every item as `{ price_id, product_id, unit_amount, quantity }` |
 | `coupon_id`, `percent_off`, `amount_off`, `discount_start`, `discount_end` | the subscription's discount, so 100%-off comp accounts can be told apart. Stripe allows several discounts on one subscription; only the first is stored, and the service logs a warning when there are more. Item-level discounts are not read. |
+| `first_paid_at` | when the subscription's first invoice with a non-zero amount was paid. `NULL` = none found: never paid (still in or past its trial with every charge failing, or a comp at $0), or not read yet. Never cleared once set. |
+| `first_paid_checked_at` | when the service last read the subscription's invoices for `first_paid_at`. Invoices are read on every sync while a subscription past its trial has no `first_paid_at`, and once more after it ends. A failed read is logged and leaves both columns as they were. |
 | `updated_at` | last sync |
 
 It holds no email address or name. Join through `app.organizations.stripe_customer_id` (or `organization_id`), and on to `app.memberships` / `app.users` when you need people.
@@ -251,13 +253,28 @@ It holds no email address or name. Join through `app.organizations.stripe_custom
 | `paying` | paying subscriptions whose discounted amount is above zero, so comps are not counted |
 | `trialing` | subscriptions inside their trial |
 | `past_due` | subscriptions in `past_due`. `NULL` on backfilled rows. |
-| `canceled_today` | subscriptions that ended that day after having paid |
+| `canceled_today` | subscriptions that ended that day after having paid (`first_paid_at` set) |
 | `trials_canceled_today` | subscriptions that ended that day without leaving their trial |
 | `trials_converted_today` | trials that ended that day with the subscription carrying on |
 | `backfilled` | reconstructed from dates rather than snapshotted (below) |
 | `computed_at` | when the row was written |
 
-"Paying" means: started, past any trial, not ended, and not `incomplete` / `incomplete_expired`. A subscription that is still running also has to be `active` or `past_due` (so `unpaid` and `paused` are excluded, like trials). Amounts are added up as they are, across currencies; everything is sold in USD.
+"Paying" means: started, past any trial, not ended, and not `incomplete` / `incomplete_expired`. A subscription that is still running also has to be `active`, or `past_due` with a `first_paid_at` before the end of the day: a subscription whose first charge after the trial keeps failing has never paid, and is not revenue while Stripe retries it. `unpaid` and `paused` are excluded, like trials. A subscription that has ended since counts only if it was ever paid (`first_paid_at` set), since its status on that day is unknown. Amounts are added up as they are, across currencies; everything is sold in USD.
+
+Live queries that compute MRR should use the same rule, so they agree with the day's row:
+
+```sql
+s.ended_at IS NULL
+AND (s.status = 'active' OR (s.status = 'past_due' AND s.first_paid_at IS NOT NULL))
+```
+
+**Rebuilding past rows.** Rows written before `first_paid_at` existed (before #359) counted never-paid `past_due` subscriptions. To recompute a range with the current rule, delete those rows; the next daily run (after the next midnight Eastern) backfills them. They come back as `backfilled`, so `past_due` reads `NULL` for them:
+
+```sql
+DELETE FROM cloud.revenue_daily WHERE day >= '2026-11-04';
+```
+
+The job fills every missing day between the first stored row and yesterday, so deleting a range is enough. Rows that were real snapshots lose their `past_due` count this way.
 
 Stripe has no API for historical MRR, so this table is the history from the day it shipped. **Backfill:** on its first run, and for any day the service missed (it was down over midnight), the job reconstructs the missing days from each subscription's start, trial and end dates and marks them `backfilled`. Those days use each subscription's *current* price, seat count and discount, can't know which subscriptions were past due, and only cover subscriptions whose organization still existed when the service first synced it. Treat them as an estimate.
 
@@ -273,7 +290,32 @@ The web UI loads PostHog's browser library when `NUXT_PUBLIC_POSTHOG_KEY` is set
 - **Follows the organization's Telemetry switch** (Organization page). Free requires it, so Free users are always captured. On Pro it is the admin's choice, off by default: when a member of a Pro organization with Telemetry off signs in, the browser sends one `telemetry_opted_out` event under their user id (no email), sets `telemetry_opted_out` on their PostHog person, and then stops sending anything. Turning the switch back on resumes capture in that browser.
 - **Identified by user id**, with email and name as person properties, once signed in and only where the organization records telemetry. The organization is a PostHog group (`organization`, with its name and plan).
 - **Product events**, besides pageviews and autocapture: `connection_created` (kind, whether on the user's own server, WhatsApp full-history choice), `connection_deleted` (kind), `token_created` (kind, expiry, tool/chat/table scope as switches and a tool count, whether issued to another member) and `token_revoked` — each with the connection id, sent from the browser once the server has answered. Never labels, chat/folder/table names, hosts or token secrets. Don't bill from them.
+- **Erased when the account is deleted**, by the cloud service (below).
 - **What is never sent.** Autocapture masks all element text and attributes, so a click on a message, chat, contact or form field sends no content. Session replay, surveys, heatmaps and exception capture are off. URLs lose their query and hash (verification and password-reset links carry tokens there), and invitation links are sent as `/invite/:code`.
+
+### Erasure from PostHog
+
+The cloud service removes a deleted account from PostHog. Its `analytics-erasure` consumer reads the outbox, with its own cursor:
+
+- `user.deleted`: deletes the person whose distinct id is the user id (`POST /api/projects/:id/persons/bulk_delete/`), with their events and recordings. PostHog removes the person within minutes and the events in a later background run.
+- `org.deleted`: unsets `name` on the organization's `organization` group. PostHog has no API that deletes a group; what is left is the organization id and its plan.
+
+Nothing it sends holds an email address. A person PostHog never saw (deleted before PostHog was added, or a browser that blocked it) counts as done.
+
+Setup on the cloud service:
+
+1. In PostHog (project settings → Personal API keys), create a key scoped to the Automata project with **Person: write** and **Group: write** (which includes read).
+2. Set:
+
+   ```bash
+   POSTHOG_PERSONAL_API_KEY=phx_…
+   POSTHOG_PROJECT_ID=726903
+   # POSTHOG_API_URL=https://us.posthog.com   (default; never the r.getautomata.app proxy, which only forwards events)
+   ```
+
+`POSTHOG_PERSONAL_API_KEY` turns it on. Without it nothing is erased, the startup log says so, and `POSTHOG_PROJECT_ID` / `POSTHOG_API_URL` are ignored (and named). With the key set, the project id is required. `/health` reports `analyticsErasure: configured | unconfigured`.
+
+The cursor starts at the oldest event, so the first run also erases every account deleted before this existed. No answer, a 5xx, a rate limit, a refused key or a wrong project (404) stops the cursor just before that event and retries; the log names the variable to check. A deletion PostHog reports as incomplete is retried too. Anything else PostHog refuses is logged with the user or organization id, for someone to delete by hand, and passed over, so one bad event does not hold up every later deletion.
 
 ## CRM (Brevo)
 
@@ -478,7 +520,7 @@ Set its variables:
 CLOUD_DATABASE_URL=postgres://…        # the same database as the web app's NUXT_DATABASE_URL
 CLOUD_ADMIN_KEY=…                      # openssl rand -hex 32; the web app sends it on every call
 APP_URL=https://mcp.getautomata.app    # the web app's public address: Checkout returns here
-STRIPE_SECRET_KEY=rk_live_…            # the restricted key
+STRIPE_SECRET_KEY=rk_live_…            # the restricted key; needs Invoices: Read (revenue data)
 STRIPE_WEBHOOK_SECRET=whsec_…
 STRIPE_PRICE_BASE=price_…
 STRIPE_PRICE_SEAT=price_…

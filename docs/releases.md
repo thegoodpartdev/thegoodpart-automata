@@ -86,6 +86,7 @@ directory listings repeat it — `server.json` (official MCP Registry),
 | [LobeHub Marketplace](https://lobehub.com/mcp) (`ju-li-automata-mcp`) | `lhm.plugin.json` | by hand, step 6 above |
 | [Docker MCP Catalog](https://hub.docker.com/mcp) | `servers/automata/` in `docker/mcp-registry` | a PR there; carries no version |
 | [cursor.directory](https://cursor.directory) | `mcp.json`, `.cursor-plugin/plugin.json` | read from this repository; version set by `release:version` |
+| [Glama](https://glama.ai/mcp/servers/ju-li/automata-mcp) | `lhm.plugin.json`, through `.github/scripts/glama-catalogue.mjs`; `glama.json` names the maintainers | Glama's own builds of this repository |
 
 **When a tool is added, renamed or removed,** the release check fails until
 `lhm.plugin.json` lists it. Deploy first, then regenerate from the live server
@@ -97,6 +98,24 @@ pnpm listings:tools https://mcp.getautomata.app/.well-known/mcp/server-card.json
 
 The Docker catalog's `tools.json` is a separate snapshot in that repository and
 needs a follow-up PR there; nothing checks it.
+
+**Glama** introspects a server by starting it under `mcp-proxy`, which speaks
+MCP over stdio. Automata is Streamable HTTP and serves tools only to a
+connector token, so started bare it never answers `initialize` and the build
+fails with `Request timed out`. Glama runs `glama-catalogue.mjs` instead: a
+dependency-free stdio server that lists the tools from `lhm.plugin.json` and
+refuses every call with where the real server is. Keeping `lhm.plugin.json`
+current keeps Glama current. Build spec (Glama → Admin → Dockerfile):
+
+```json
+{
+  "baseImage": "debian:trixie-slim",
+  "nodeVersion": "22",
+  "buildSteps": [],
+  "cmdArguments": ["mcp-proxy", "--", "node", ".github/scripts/glama-catalogue.mjs"],
+  "placeholderArguments": {}
+}
+```
 
 One-time setup on GitHub, which no workflow can do for you:
 

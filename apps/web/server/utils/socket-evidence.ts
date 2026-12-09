@@ -31,8 +31,8 @@ import { rememberBounded } from './lookup-cache'
  *     healthy socket would otherwise become an outage mail on an idle account,
  *     where no later success comes along to clear it. A dead socket answers
  *     `Connection Closed` straight away, which is what production showed.
- *     The one other source is a send's ack staying `PENDING` — twice in a row,
- *     never once (send-ack.ts).
+ *     The one other source is a send's ack staying `PENDING` — three times in a
+ *     row, never once (send-ack.ts).
  *   - **At most one write a minute per connection** (conditional UPDATE, plus an
  *     in-memory gate so a burst of failures costs one statement), and the value
  *     written is truncated to milliseconds, so the ISO string a row read hands

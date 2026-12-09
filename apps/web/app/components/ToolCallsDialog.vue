@@ -63,7 +63,7 @@ watch(() => [props.open, props.tokenId] as const, ([open]) => {
       <DialogHeader class="shrink-0">
         <DialogTitle>Tool calls by “{{ label }}”</DialogTitle>
         <DialogDescription>
-          The last 30 days. Each reason is Claude's own one-line account of why
+          The last 30 days. Each reason is the AI assistant's own one-line account of why
           it made the call — written by the model, not by the person using it,
           and not always accurate.
         </DialogDescription>

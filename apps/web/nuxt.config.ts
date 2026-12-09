@@ -139,6 +139,11 @@ export default defineNuxtConfig({
     // app URL + /api/webhook/telegram; set it where the bridge cannot reach that
     // (in development, http://host.docker.internal:3000/api/webhook/telegram).
     telegramWebhookUrl: '',
+    // More bridges of this deployment, each with its own database — hosted
+    // only; leave unset for a single bridge. JSON array of
+    // { name, url, adminKey, databaseUrl, newSessions? }; malformed refuses to
+    // start. See server/utils/telegram-bridges.ts.
+    telegramExtraBridges: '',
 
     // IMAP mailboxes: how far back the header sync reaches, per folder, and the
     // largest attachment a tool will fetch. Attachments are fetched from the

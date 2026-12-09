@@ -402,7 +402,7 @@ async function addByNumber() {
         <NoticeCard title="Sending can get this account banned">
           <template #description>
             <p class="mt-1 text-xs text-muted-foreground">
-              Claude will send from your real {{ kind === 'telegram' ? 'Telegram' : 'WhatsApp' }}
+              Your AI assistant will send from your real {{ kind === 'telegram' ? 'Telegram' : 'WhatsApp' }}
               account. Sending many messages, messaging people who have not
               messaged you first, or repeating the same text can get the account
               restricted or permanently banned. Keep volume low, and consider

@@ -387,7 +387,7 @@ function statusOf(token: TokenRow) {
           Connector tokens
         </h2>
         <p class="text-sm text-muted-foreground">
-          Each token gives Claude access to this {{ describeKind(kind) }} and no other.
+          Each token gives your AI assistant access to this {{ describeKind(kind) }} and no other.
         </p>
         <p v-if="connected === false" class="mt-1 text-sm text-muted-foreground">
           <template v-if="kind === 'postgres'">
@@ -434,7 +434,7 @@ function statusOf(token: TokenRow) {
 
         <p v-else-if="!data?.tokens?.length" class="p-6 text-sm text-muted-foreground">
           <template v-if="canManage">
-            No tokens yet. Create one, then paste its URL into Claude as a custom connector.
+            No tokens yet. Create one, then add it to your AI assistant as a custom connector.
           </template>
           <template v-else>
             You have no connector tokens for this connection yet. Request one, and
@@ -598,7 +598,7 @@ function statusOf(token: TokenRow) {
                       <AlertDialogHeader>
                         <AlertDialogTitle>Issue a new secret for “{{ token.label }}”?</AlertDialogTitle>
                         <AlertDialogDescription>
-                          The current one stops working immediately and every Claude
+                          The current one stops working immediately and every
                           connector using it has to be updated. What the token can
                           reach does not change. Use this if the token may have
                           leaked.
@@ -622,7 +622,7 @@ function statusOf(token: TokenRow) {
                       <AlertDialogHeader>
                         <AlertDialogTitle>Revoke “{{ token.label }}”?</AlertDialogTitle>
                         <AlertDialogDescription>
-                          Any Claude connector using this token stops working immediately.
+                          Any connector using this token stops working immediately.
                           This cannot be undone — you would need to create a new token.
                         </AlertDialogDescription>
                       </AlertDialogHeader>
@@ -663,7 +663,7 @@ function statusOf(token: TokenRow) {
         <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto">
           <div class="shrink-0 space-y-2">
             <Label for="token-label">Name</Label>
-            <Input id="token-label" v-model="newLabel" placeholder="Claude desktop" />
+            <Input id="token-label" v-model="newLabel" placeholder="Work laptop" />
           </div>
 
           <!--
@@ -753,7 +753,7 @@ function statusOf(token: TokenRow) {
           </DialogDescription>
           <DialogDescription v-else>
             Changes apply from the next request. The connector already set up in
-            Claude keeps working — the token itself does not change.
+            your AI assistant keeps working — the token itself does not change.
           </DialogDescription>
         </DialogHeader>
 
@@ -810,6 +810,7 @@ function statusOf(token: TokenRow) {
     <HowToConnectDialog
       :open="Boolean(howTo)"
       :kind="kind"
+      :instance-id="instanceId"
       :label="howTo?.label"
       :scope="howTo?.scope"
       :tools="catalogueTools"
@@ -831,6 +832,6 @@ function statusOf(token: TokenRow) {
       @update:open="value => { if (!value) clientsOf = null }"
     />
 
-    <RevealTokenDialog :token="revealed" :kind="kind" :scope="revealedScope" :tools="catalogueTools" @close="revealed = null" />
+    <RevealTokenDialog :token="revealed" :kind="kind" :instance-id="instanceId" :scope="revealedScope" :tools="catalogueTools" @close="revealed = null" />
   </section>
 </template>

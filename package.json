@@ -1,6 +1,6 @@
 {
   "name": "claude-whatsapp-mcp",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "type": "module",
   "private": true,
   "packageManager": "pnpm@11.22.0",
@@ -16,6 +16,10 @@
     "test:rate-limit": "node --test apps/web/test/mcp-rate-limit.test.mjs",
     "test:analytics": "node --test apps/web/test/analytics-privacy.test.mjs",
     "test:throttle": "node --test apps/web/test/attempt-log.test.mjs",
+    "test:telegram-bridges": "node --test apps/web/test/telegram-bridges.test.mjs",
+    "test:telegram-search": "node --test apps/web/test/telegram-search.test.mjs",
+    "test:interactive": "node --test apps/web/test/whatsapp-interactive.test.mjs",
+    "test:jid": "node --test apps/web/test/chat-jid.test.mjs",
     "bridge:dev": "pnpm --filter telegram-bridge dev",
     "bridge:typecheck": "pnpm --filter telegram-bridge typecheck",
     "cloud:dev": "pnpm --filter cloud dev",

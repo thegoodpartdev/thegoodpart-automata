@@ -64,7 +64,7 @@ services:
     networks: [app]
 
   evolution:
-    image: ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.3.3@sha256:77481ced8c62488b1f150a9630b392baf3ed6d2586635cab30ec542bc1d7f330
+    image: ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.5.1@sha256:27ac44d7b6a31d8df585ace63039555e27339fa847b80afde6b9f438045b6fe2
     profiles: [whatsapp]
     restart: unless-stopped
     depends_on:
@@ -105,6 +105,12 @@ services:
       # the one-shot history payload WhatsApp pushes at pairing: the handler
       # checks it once and drops the whole payload if it is false.
       DATABASE_SAVE_DATA_HISTORIC: 'true'
+      # The on-WhatsApp lookup cache ("IsOnWhatsapp"). Set explicitly: the image
+      # ships .env.example as .env, which turns it on, so leaving it out still
+      # means on. Rows older than _DAYS are never read, and are deleted hourly
+      # (fork 3.4.0+).
+      DATABASE_SAVE_IS_ON_WHATSAPP: 'true'
+      DATABASE_SAVE_IS_ON_WHATSAPP_DAYS: '7'
 
       CACHE_REDIS_ENABLED: 'true'
       CACHE_REDIS_URI: redis://redis:6379/6
