@@ -949,6 +949,63 @@ export async function listMessagesPage(
   }
 }
 
+/**
+ * The ids of the standard-quality copies that an HD dual upload replaces.
+ *
+ * A photo sent in HD arrives as two messages: the ordinary copy every older
+ * client used to get, and an `associatedChildMessage` whose
+ * `messageContextInfo.messageAssociation` carries `associationType` 10
+ * (HD_IMAGE_DUAL_UPLOAD) and names that copy through `parentMessageKey`.
+ * Evolution stores both, so a page that returns them reads the same photo
+ * twice. The association survives in the stored payload, so the duplicate is
+ * deterministic to name rather than heuristically guessed: the parent key of
+ * every type-10 association in the window is the id of a copy its HD child
+ * replaces.
+ *
+ * Read window-wide, not per page: the HD child is the newer half of the pair,
+ * so in a newest-first page the child can sit on one page and the copy it
+ * replaces on the next, and no per-page view of either half alone would find
+ * the pair. The bounds are the caller's own window for the same reason — a
+ * copy whose HD child falls outside the window stays, because within that
+ * window the HD copy does not replace it.
+ *
+ * Images only (associationType 10). Album membership (type 1) is untouched,
+ * and an HD *video* upload, whose association number is not known here, waits
+ * until one is seen in the wild.
+ */
+export async function hdReplacedMessageIds(
+  instance: AppInstance,
+  options: Pick<MessagePageOptions, 'jids' | 'since' | 'until'>,
+): Promise<Set<string>> {
+  const { query } = await evolutionDbFor(instance)
+  const instanceId = await resolveEvolutionInstanceId(instance)
+
+  const since = toUnixSeconds(options.since, 'since')
+  const until = toUnixSeconds(options.until, 'until')
+
+  let rows: { parentId: string | null }[]
+  try {
+    rows = await query(sql => sql<{ parentId: string | null }[]>`
+      SELECT m.message->'messageContextInfo'->'messageAssociation'->'parentMessageKey'->>'id' AS "parentId"
+      FROM "Message" m
+      WHERE m."instanceId" = ${instanceId}
+        AND m.key->>'remoteJid' = ANY(${[...options.jids]}::text[])
+        ${since === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${since}`}
+        ${until === undefined ? sql`` : sql`AND m."messageTimestamp" <= ${until}`}
+        AND m.message->'messageContextInfo'->'messageAssociation'->>'associationType' = '10'
+    `)
+  }
+  catch (error) {
+    throw readFailure('[read]', 'Reading messages is temporarily unavailable', error)
+  }
+
+  const parentIds = rows
+    .map(row => row.parentId)
+    .filter((id): id is string => Boolean(id))
+
+  return new Set(parentIds)
+}
+
 export interface AccountMessagePageOptions {
   limit: number
   /** 1-based, counting back from the newest (or forward from the oldest). */
