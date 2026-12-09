@@ -58,4 +58,8 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}
+          # Baked into the image as NUXT_PUBLIC_GIT_SHA, so the web footer can
+          # show which commit is running. Both Dockerfiles accept GIT_SHA.
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
