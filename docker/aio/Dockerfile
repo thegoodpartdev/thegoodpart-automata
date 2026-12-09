@@ -61,7 +61,15 @@ ARG S6_OVERLAY_NOARCH_SHA256=5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec580
 # linux/amd64 only, like the other published images.
 ARG S6_OVERLAY_X86_64_SHA256=e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408
 
-RUN apk add --no-cache postgresql16 postgresql16-client postgresql16-contrib xz \
+# The reforged 3.5.1 base (node:24-alpine) runs Alpine 3.25, which removed
+# postgresql16 from its repositories (PostgreSQL 19 is the new default). Keep
+# PostgreSQL 16 for now: existing /data volumes hold a 16 data directory and a
+# major upgrade needs a documented dump/restore. Pull the 16 packages from the
+# still-supported v3.24 repositories instead.
+RUN apk add --no-cache \
+      --repository=https://dl-cdn.alpinelinux.org/alpine/v3.24/main \
+      --repository=https://dl-cdn.alpinelinux.org/alpine/v3.24/community \
+      postgresql16 postgresql16-client postgresql16-contrib xz \
  && cd /tmp \
  && wget -q https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz \
  && wget -q https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-x86_64.tar.xz \
