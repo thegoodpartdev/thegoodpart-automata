@@ -6,6 +6,12 @@ const { user, org, isAdmin, logout } = useSession()
 const { plan, overLimit } = usePlan()
 const hosted = useHosted()
 
+// The git commit this image was built from. CI bakes it into the bundle via
+// NUXT_PUBLIC_GIT_SHA at build time; a plain `pnpm dev` has none, so the
+// footer below then falls back to its old hosted-only behavior.
+const { public: runtimePublic } = useRuntimeConfig()
+const buildSha = computed(() => (runtimePublic.gitSha || '').slice(0, 7) || null)
+
 // The marketing site's contact form prefills from these params. `type` keys on
 // the host the visitor is on, not on hosted mode: only our own deployment is
 // "Hosted", any other install is someone's self-host. Plan labels such as
@@ -126,11 +132,15 @@ const contactUrl = computed(() => {
       <slot />
     </main>
 
-    <!-- Hosted offering only: the footer holds nothing else yet, so a
-         self-hosted deployment gets no empty bar. -->
-    <footer v-if="hosted" class="border-t">
-      <div class="mx-auto flex max-w-5xl justify-end px-6 py-4">
-        <LegalLinks />
+    <!-- Hosted offering or CI-built image: the bar names the build's git
+         commit, so which version runs is visible from inside the app. A
+         development server has neither, so it stays out entirely. -->
+    <footer v-if="hosted || buildSha" class="border-t">
+      <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-6 py-4">
+        <span v-if="buildSha" class="font-mono text-xs text-muted-foreground">
+          build {{ buildSha }}
+        </span>
+        <LegalLinks v-if="hosted" />
       </div>
     </footer>
   </div>
