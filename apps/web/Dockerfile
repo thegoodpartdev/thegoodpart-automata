@@ -34,11 +34,6 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web ./apps/web
-# The git commit this image was built from, handed over by deploy-image.yml
-# as GIT_SHA. Nuxt inlines NUXT_PUBLIC_* values into the client bundle at
-# build time, so the web footer can name the running version.
-ARG GIT_SHA
-ENV NUXT_PUBLIC_GIT_SHA=${GIT_SHA}
 # `nuxt build` here, not `pnpm build` — the package script passes
 # `--dotenv ../../.env`, which does not exist in the image. Runtime config comes
 # from NUXT_* environment variables instead.
@@ -56,6 +51,12 @@ ENV NODE_ENV=production
 # Binding :: accepts both IPv6 and IPv4. Legacy Railway environments route the
 # private network over IPv6 only, where 0.0.0.0 is unreachable.
 ENV NITRO_HOST=::
+# The git commit this image was built from, handed over by deploy-image.yml
+# as GIT_SHA. Nitro resolves NUXT_PUBLIC_* into runtime config when the
+# server starts (NOT at build time), so the web footer can name the
+# running version.
+ARG GIT_SHA
+ENV NUXT_PUBLIC_GIT_SHA=${GIT_SHA}
 
 # The Nitro output is self-contained; no node_modules needed.
 COPY --from=build /app/apps/web/.output ./.output
