@@ -233,6 +233,10 @@ export default defineNuxtConfig({
       // PostHog builds (toolbar), never a request the page makes.
       posthogHost: 'https://r.getautomata.app',
       posthogUiHost: 'https://us.posthog.com',
+      // The git commit this image was built from, baked in by CI at build
+      // time via NUXT_PUBLIC_GIT_SHA (see deploy-image.yml). Empty in a
+      // plain `pnpm dev`, so the footer then stays hidden.
+      gitSha: '',
     },
   },
 
