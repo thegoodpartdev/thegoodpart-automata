@@ -34,6 +34,11 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web ./apps/web
+# The git commit this image was built from, handed over by deploy-image.yml
+# as GIT_SHA. Nuxt inlines NUXT_PUBLIC_* values into the client bundle at
+# build time, so the web footer can name the running version.
+ARG GIT_SHA
+ENV NUXT_PUBLIC_GIT_SHA=${GIT_SHA}
 # `nuxt build` here, not `pnpm build` — the package script passes
 # `--dotenv ../../.env`, which does not exist in the image. Runtime config comes
 # from NUXT_* environment variables instead.
