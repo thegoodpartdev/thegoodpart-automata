@@ -315,6 +315,50 @@
       }
     },
     {
+      "name": "forward-message",
+      "title": "Forward WhatsApp message",
+      "description": "[WhatsApp] Forward one stored message — text, image, video, audio, document or sticker — ",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceJid": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^[^@\\s]+@[^@\\s]+$",
+            "description": "The chat the message lives in, exactly as list-chats or read-messages return it (e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net)"
+          },
+          "messageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "The message's id, exactly as read-messages or search-messages returned it"
+          },
+          "targetJid": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The chat to send it to: a chat's full jid exactly as list-chats or read-messages return it (e.g. 120363414123201385@g.us), or, for someone with no existing chat, a phone number in international format — country code included, digits only, no \"+\", spaces or dashes. A @lid is a privacy alias: never send to its digits alone"
+          },
+          "reason": {
+            "description": "One sentence: why you are calling this tool, i.e. what the user asked for. Do not include names, contact details, message text or other personal data.",
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "sourceJid",
+          "messageId",
+          "targetJid"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "forward-whatsapp-message",
       "title": "Forward WhatsApp message",
       "description": "[WhatsApp] Forward one stored message — text, image, video, voice note, audio, document or sticker — from its chat to another chat, media and caption included. Pass the `messageId` exactly as read-messages or search-messages returned it for the message, and full JIDs for both `sourceJid` and `targetJid`, exactly as those tools return them. Both chats must be in this token's allowed list: the source is checked like a read, the target like a send. The message is re-sent from the connected account — WhatsApp has no server-side forward, so it arrives as a new message from that account, content unchanged: a caption is forwarded verbatim and the token's send disclaimer is not appended to it. The account must be in the `open` state — check with get-connection-status first. A @-mention inside the forwarded text travels as plain text, not as a live mention, and a sticker arrives as an image. View-once media is not forwardable; old media may have expired on WhatsApp's servers and can be re-fetched only while the phone is online. Cannot be undone once delivered.",
