@@ -16,7 +16,12 @@ function isSingleEmoji(value: string): boolean {
  * The parent's key when `message` is the stored payload of an HD dual upload's
  * child (`associationType` 10, `HD_IMAGE_DUAL_UPLOAD`): the visible copy the
  * child's `parentMessageKey` names. `participant` comes from the child — same
- * sender, so the same group participant. Undefined for every other message.
+ * sender, so the same group participant — and so does the direction: the
+ * association's `parentMessageKey.fromMe` is SENDER-relative (production,
+ * 2026-12-14: an incoming pair carried `fromMe: true` there, and a reaction
+ * keyed with it was accepted and then never rendered), while the child's own
+ * stored key holds the direction as this account sees it. Undefined for every
+ * other message.
  */
 function hdParentKeyOf(
   message: unknown,
@@ -31,7 +36,7 @@ function hdParentKeyOf(
   const key: { id: string, remoteJid: string, fromMe: boolean, participant?: string } = {
     id: parent.id,
     remoteJid: typeof parent.remoteJid === 'string' && parent.remoteJid ? parent.remoteJid : child.remoteJid,
-    fromMe: parent.fromMe === true,
+    fromMe: child.fromMe,
   }
   if (child.participant) key.participant = child.participant
   return key
