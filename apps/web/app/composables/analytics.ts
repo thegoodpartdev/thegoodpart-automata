@@ -54,7 +54,54 @@ export interface AnalyticsEvents {
     token_id: string
     expiry: string
   }
+
+  // ── first-run setup (pages/welcome.vue) ───────────────────────────────────
+  // Its steps differ only in the query string, which never reaches PostHog
+  // (utils/analyticsPrivacy.ts), so each step is an event of its own.
+  /** A setup step shown. `kind` once a connector is picked; the id once it exists. */
+  onboarding_step_viewed: {
+    step: OnboardingStep
+    kind?: InstanceKind
+    connection_id?: string
+  }
+  /** The scan step saw the phone or account linked. */
+  onboarding_paired: {
+    connection_id: string
+    kind: InstanceKind
+  }
+  /** "Which AI do you use?" answered, inline in setup. */
+  onboarding_ai_picked: {
+    connection_id: string
+    kind: InstanceKind
+    agent: ConnectAgent
+  }
+  /**
+   * Setup left from the page: Finish (`finished`), "Finish later" on the scan
+   * step, "Skip for now" on the connect step, "No thanks" to update mail.
+   * Closing the tab sends nothing — the last `onboarding_step_viewed` is where
+   * that person stopped.
+   */
+  onboarding_ended: {
+    how: 'finished' | 'finish_later' | 'skip_for_now' | 'no_thanks'
+    step: OnboardingStep
+    kind?: InstanceKind
+    connection_id?: string
+  }
+  /** On the scan step: "Having trouble connecting?" opened (by hand or by its timer), or one of its fixes used. */
+  onboarding_pairing_help: {
+    connection_id: string
+    kind: InstanceKind
+    action: 'opened' | 'refresh' | 'phone_code'
+  }
+  /** The connection disappeared while its scan step was open (the unpaired cleanup, or deleted elsewhere). */
+  onboarding_connection_gone: {
+    connection_id: string
+    kind: InstanceKind
+  }
 }
+
+/** The steps of first-run setup, as pages/welcome.vue names them. */
+export type OnboardingStep = 'pick' | 'details' | 'pair' | 'test' | 'token' | 'updates'
 
 let client: PostHog | undefined
 

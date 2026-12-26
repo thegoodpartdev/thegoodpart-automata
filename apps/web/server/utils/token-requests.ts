@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import type { Actor } from './org'
 import type { AppInstance, AppMcpToken } from './app-db'
 import type { PublicToken } from './tokens'
@@ -64,7 +63,7 @@ export async function createTokenRequest(
   // Nobody is ever shown this. A hash is stored only because the column is
   // NOT NULL and unique; the row authenticates nothing until approved and
   // then rotated.
-  const unseen = hashMcpToken(`unissued_${randomBytes(32).toString('base64url')}`)
+  const unseen = unseenTokenHash()
 
   let record: AppMcpToken
   try {

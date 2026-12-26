@@ -1,3 +1,5 @@
+import type { Promo, PromoDiscount } from '#shared/promo'
+
 /**
  * The promotion banner, configured by one env var, `NUXT_PROMO`:
  *
@@ -19,14 +21,6 @@
  * A malformed value shows nothing and is logged once per value, since an
  * unhandled typo would otherwise look exactly like "no promotion running".
  */
-
-export interface Promo {
-  holiday: string
-  /** Last day shown, `YYYY-MM-DD`, US Eastern. */
-  endsOn: string
-  code: string
-  details: string
-}
 
 const PROMO_TIME_ZONE = 'America/New_York'
 
@@ -87,16 +81,6 @@ export function activePromo(now = new Date()): Promo | undefined {
   const promo = configuredPromo()
   if (!promo) return undefined
   return easternToday(now) <= promo.endsOn ? promo : undefined
-}
-
-/** What the promotion takes off, as the cloud service read it from Stripe. */
-export interface PromoDiscount {
-  percentOff?: number
-  /** Smallest currency unit, with `currency`. */
-  amountOff?: number
-  currency?: string
-  duration: 'once' | 'repeating' | 'forever'
-  durationInMonths?: number
 }
 
 /** A lookup (found or not) is kept this long; a failed one is retried after the shorter. */

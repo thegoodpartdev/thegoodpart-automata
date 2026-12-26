@@ -64,7 +64,7 @@ services:
     networks: [app]
 
   evolution:
-    image: ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.6.3@sha256:21ff286a69e2445718d1d7b4111e5c1e889644d5efd8299422a1489d71f3b79a
+    image: ghcr.io/operational-intelligence-inc/automata-whatsapp-server:3.6.13@sha256:b03efcb182c83c9493bd346542575487d5ea2c95466f3310584ec2cc3f1e88c8
     profiles: [whatsapp]
     restart: unless-stopped
     depends_on:

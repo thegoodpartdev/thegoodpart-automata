@@ -45,14 +45,21 @@ What the checks do enforce, on every statement:
 - **No functions that reach outside the query.** Calls are resolved against
   `pg_proc` from both the statement text and the plan, read by a SQL tokenizer
   (quoted, mixed-case and commented spellings included). Operators and casts
-  backed by a user-defined SQL or PL function are refused the same way. Anything outside
+  backed by a user-defined SQL or PL function are refused the same way, and so is
+  `row.name` where Postgres could run it as `name(row)`: if `name` is a column,
+  write it without the table name in front. Anything outside
   `pg_catalog`, anything `SECURITY DEFINER`, and builtins that reach outside the
-  query are refused: `pg_read_file`, `lo_import`, `dblink`, `pg_sleep`, the
+  query are refused: `pg_read_file`, `dblink`, `pg_sleep`, every large-object
+  function (`lo_get`, `lo_open`, `lo_unlink`, …), the
   whole SQL/XML export family (`table_to_xml`, `schema_to_xml`, `query_to_xml`,
   …) and `ts_stat` / `ts_rewrite`, which read tables or run SQL text inside the
   function where the plan cannot see it. The text is
   scanned *before* `EXPLAIN` because Postgres folds an `IMMUTABLE` function with
   constant arguments during planning, leaving only its result in the plan.
+- **No conversions to a domain that runs a user-defined function.** If a
+  domain's `CHECK` calls a SQL or PL function, `'x'::that_domain` is refused, and
+  so is converting to a type that contains it. Reading, filtering on and writing
+  a column of that domain works as usual.
 - **Writes only through `run-statement`**, and only `INSERT`/`UPDATE`/`DELETE`/
   `MERGE`. DDL, `TRUNCATE`, `COPY` and `CREATE TABLE AS` are refused, and
   `run-query` runs in a read-only transaction.

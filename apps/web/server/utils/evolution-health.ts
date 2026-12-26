@@ -1,7 +1,7 @@
 /**
  * Evolution's own report on one WhatsApp connection (#306): the `health` object
  * `GET /instance/connectionState` answers on the fork from 3.3.0
- * (evolution-api-reforged#68). Parsing and mapping only — no imports, no I/O —
+ * (automata-whatsapp-server#68). Parsing and mapping only — no imports, no I/O —
  * so it can be checked in plain Node.
  *
  * **Why it exists.** The app decides whether a connection works by inferring it

@@ -20,7 +20,7 @@ export default defineKindTool({
   summary: 'Finds messages by what they say.',
   // A scan over the account's messages: the per-connection budget in mcp-rate-limit.ts.
   expensive: true,
-  // No `messageDatabaseConfigured()` half any more. Both read paths need the
+  // Not gated on the message database being configured. Both read paths need the
   // database now, so hiding only this one would leave `read-messages` visible
   // and failing — the boot warning in plugins/evolution-db-check.ts is where an
   // unconfigured deployment is reported instead.
@@ -40,12 +40,14 @@ export default defineKindTool({
     + 'value is the same person, named or not. It is not a phone number and not '
     + 'something to send to. @-mentions in the text are '
     + 'shown as names where the account knows them, and left as raw numeric ids '
-    + 'where it does not — an id is not a name to guess at. An edited message is matched on its new text and comes '
-    + 'back with `editOf`, the id of the message it replaces — which may be a '
-    + 'separate hit here still carrying its old wording, so prefer the edit when '
-    + 'the two disagree. A hit\'s `type` names the record as WhatsApp stored it, '
-    + 'so an edit reads as `protocolMessage` and an album item as '
-    + '`associatedChildMessage`; the `text` is the real content either way. An '
+    + 'where it does not — an id is not a name to guess at. A message edited while the '
+    + 'account is connected is matched on its new text only, and nothing marks it '
+    + 'as edited. An edit that came with imported history is its own hit with '
+    + '`editOf`, the id of the message it replaces — which may be a separate hit '
+    + 'here still carrying its old wording, so prefer the edit when the two '
+    + 'disagree. Messages deleted for everyone are never matched. A photo '
+    + 'or video sent in HD is stored twice, so its HD copy can be a separate hit, marked '
+    + '`versionOf` with the id of the first copy. An '
     + 'edit WhatsApp encrypted for the chat\'s participants '
     + 'is not searchable at all: its text is unknown to this connector, so a '
     + 'search finding nothing is not proof a message does not exist. Use this '
@@ -126,6 +128,7 @@ export default defineKindTool({
         type: messageTypeOf(hit.wrapped, hit.type),
         text: applyMentions(hit.text, hit.mentioned, directory) ?? hit.text,
         ...(hit.editOf && { editOf: hit.editOf }),
+        ...mediaVersionOf(hit.wrapped),
         chatName: names.get(hit.jid),
       })),
       count: hits.length,

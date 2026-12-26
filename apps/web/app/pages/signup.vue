@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { CheckIcon, ShieldCheckIcon } from '@lucide/vue'
+import { CheckIcon, MinusIcon, ShieldCheckIcon } from '@lucide/vue'
 import { TELEGRAM_FULL_HISTORY_DAYS, TELEGRAM_HISTORY_MESSAGES_PER_CHAT, TELEGRAM_RECENT_HISTORY_DAYS } from '#shared/history'
-import { FREE_TOOL_CALLS_PER_WEEK, PRO_PRICE_USD } from '#shared/plan-copy'
+import { FREE_STORAGE, FREE_TOOL_CALLS_PER_WEEK, PRO_PRICE_USD, PRO_STORAGE } from '#shared/plan-copy'
 
 const { refresh } = useSession()
 const route = useRoute()
@@ -43,32 +43,39 @@ const choosingPlan = computed(() => billing.value && !plan.value)
 
 const perChat = TELEGRAM_HISTORY_MESSAGES_PER_CHAT.toLocaleString('en-US')
 
-// The two cards are read side by side, row by row: feature n of Free and
-// feature n of Pro answer the same question, and the template lines them up
-// (CSS subgrid). Keep both lists the same length and in the same order.
-const plans: { id: PlanChoice, name: string, price: string, note: string, features: string[] }[] = [
+const plans: { id: PlanChoice, name: string, price: string, note: string, action: string }[] = [
   {
     id: 'free',
     name: 'Free',
     price: '$0',
     note: 'For trying it out on your own.',
-    features: ['5 connections', '5 connector tokens', 'Just you', `${FREE_TOOL_CALLS_PER_WEEK.toLocaleString('en-US')} tool calls a week`, 'Recent WhatsApp history', `Telegram history: last ${TELEGRAM_RECENT_HISTORY_DAYS} days, up to ${perChat} messages per chat`, 'Telemetry, stored for 30 days'],
+    action: 'Start free',
   },
   {
     id: 'pro',
     name: 'Pro',
     price: `${formatUsd(PRO_PRICE_USD)}/month`,
     note: '7-day free trial. Card required; cancel any time before it ends.',
-    features: [
-      'Unlimited connections',
-      'Unlimited connector tokens',
-      '5 users included, $10/user/month after',
-      'Unlimited requests*',
-      'Full WhatsApp history',
-      `Telegram history: last ${TELEGRAM_FULL_HISTORY_DAYS} days, ${perChat} messages per chat to start, load more any time`,
-      'Telemetry optional, off by default',
-    ],
+    action: 'Start 7-day trial',
   },
+]
+
+// One entry per table row, holding both plans' answer to the same question, so
+// a feature cannot be added to one plan without saying what the other gets.
+// `notIn` names the plan that goes without, or has it off: a dash, not a check.
+const features: (Record<PlanChoice, string> & { notIn?: PlanChoice })[] = [
+  { free: '5 connections', pro: 'Unlimited connections' },
+  { free: '5 connector tokens', pro: 'Unlimited connector tokens' },
+  { free: 'Just you', pro: '5 users included, $10/user/month after' },
+  { free: `${FREE_TOOL_CALLS_PER_WEEK.toLocaleString('en-US')} tool calls a week`, pro: 'Unlimited requests*' },
+  { free: 'Recent WhatsApp history', pro: 'Full WhatsApp history' },
+  {
+    free: `Telegram history: last ${TELEGRAM_RECENT_HISTORY_DAYS} days, up to ${perChat} messages per chat`,
+    pro: `Telegram history: last ${TELEGRAM_FULL_HISTORY_DAYS} days, ${perChat} messages per chat to start, load more any time`,
+  },
+  { free: `${FREE_STORAGE} storage`, pro: `${PRO_STORAGE} storage` },
+  { free: 'No webhooks', pro: 'Webhooks: new WhatsApp messages sent to your own URL', notIn: 'free' },
+  { free: 'Telemetry, stored for 30 days', pro: 'Telemetry off by default', notIn: 'pro' },
 ]
 const chosen = computed(() => plans.find(p => p.id === plan.value))
 
@@ -126,46 +133,73 @@ async function submit() {
       You can start on Free and upgrade later.
     </p>
 
-    <!-- Each card is a subgrid of the parent's rows (heading, note, one row per
-         feature, button), so a row that wraps in one card makes room in the
-         other and every feature sits beside its counterpart. -->
-    <div class="mt-8 grid gap-x-4 gap-y-6 sm:grid-cols-2 sm:gap-y-0">
-      <div
-        v-for="option in plans"
-        :key="option.id"
-        class="grid grid-rows-subgrid gap-y-2 rounded-lg border p-6"
-        :class="option.id === 'pro' ? 'border-primary' : ''"
-        :style="{ gridRow: `span ${option.features.length + 3}` }"
-      >
-        <div class="flex items-baseline justify-between gap-2">
-          <h2 class="font-heading text-lg font-semibold">
-            {{ option.name }}
-          </h2>
-          <span v-if="option.id === 'pro' && proOffer" class="text-sm font-medium">
-            <s class="mr-1 font-normal text-muted-foreground">{{ formatUsd(PRO_PRICE_USD) }}</s>{{ proOffer.price }}/month
-          </span>
-          <span v-else class="text-sm font-medium">{{ option.price }}</span>
-        </div>
-        <p class="pb-2 text-sm text-muted-foreground">
-          {{ option.note }}
-          <span v-if="option.id === 'pro' && proOffer" class="mt-1 block font-medium text-foreground">
-            {{ proOffer.line }}
-          </span>
-        </p>
-        <ul class="grid grid-rows-subgrid text-sm" :style="{ gridRow: `span ${option.features.length}` }">
-          <li v-for="feature in option.features" :key="feature" class="flex items-start gap-2">
-            <CheckIcon class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            {{ feature }}
-          </li>
-        </ul>
-        <Button
-          class="mt-4 w-full self-end"
-          :variant="option.id === 'pro' ? 'default' : 'outline'"
-          @click="plan = option.id"
-        >
-          {{ option.id === 'pro' ? 'Start 7-day trial' : 'Start free' }}
-        </Button>
-      </div>
+    <div class="mt-8 overflow-hidden rounded-lg border">
+      <table class="w-full table-fixed text-left text-sm">
+        <thead>
+          <tr>
+            <th
+              v-for="option in plans"
+              :key="option.id"
+              scope="col"
+              class="p-3 align-top font-normal sm:px-6 sm:pt-6 sm:pb-4"
+              :class="option.id === 'pro' ? 'border-l bg-primary/10' : ''"
+            >
+              <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <h2 class="font-heading text-lg font-semibold">
+                  {{ option.name }}
+                </h2>
+                <span v-if="option.id === 'pro' && proOffer" class="font-medium">
+                  <s class="mr-1 font-normal text-muted-foreground">{{ formatUsd(PRO_PRICE_USD) }}</s>{{ proOffer.price }}/month
+                </span>
+                <span v-else class="font-medium">{{ option.price }}</span>
+              </div>
+              <p class="mt-2 text-muted-foreground">
+                {{ option.note }}
+                <span v-if="option.id === 'pro' && proOffer" class="mt-1 block font-medium text-foreground">
+                  {{ proOffer.line }}
+                </span>
+              </p>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="feature in features" :key="feature.pro" class="border-t">
+            <td
+              v-for="option in plans"
+              :key="option.id"
+              class="px-3 py-2.5 align-top sm:px-6"
+              :class="option.id === 'pro' ? 'border-l bg-primary/10' : ''"
+            >
+              <div class="flex items-start gap-2" :class="feature.notIn === option.id ? 'text-muted-foreground' : ''">
+                <component
+                  :is="feature.notIn === option.id ? MinusIcon : CheckIcon"
+                  class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0">{{ feature[option.id] }}</span>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr class="border-t">
+            <td
+              v-for="option in plans"
+              :key="option.id"
+              class="p-3 sm:p-6"
+              :class="option.id === 'pro' ? 'border-l bg-primary/10' : ''"
+            >
+              <Button
+                class="w-full"
+                :variant="option.id === 'pro' ? 'default' : 'outline'"
+                @click="plan = option.id"
+              >
+                {{ option.action }}
+              </Button>
+            </td>
+          </tr>
+        </tfoot>
+      </table>
     </div>
     <p class="mt-3 text-xs text-muted-foreground">
       * Subject to generous rate limits. Rate limits are to protect our servers from abuse.

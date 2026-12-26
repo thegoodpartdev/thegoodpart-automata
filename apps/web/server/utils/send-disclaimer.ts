@@ -42,3 +42,8 @@ export function withinLimit(text: string, limit: number, what: string): string {
   }
   return text
 }
+
+/** How a send's answer names the disclaimer it appended; nothing when there is none. */
+export function disclaimerField(disclaimer: string | undefined): { disclaimerAppended?: string } {
+  return disclaimer ? { disclaimerAppended: disclaimer } : {}
+}

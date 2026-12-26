@@ -8,7 +8,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { logoutReasonOf } from '../server/utils/whatsapp-logout.ts'
+import { LOGOUT_SETTLE_MAX_MS, logoutReasonOf, openIsFromBeforeLogout } from '../server/utils/whatsapp-logout.ts'
 
 // Shapes as production's "Instance"."disconnectionObject" holds them (2026-12-10).
 const LOCKED = JSON.stringify({
@@ -115,4 +115,28 @@ test('an object dated at its close is trusted, and one with no date as before', 
   assert.equal(logoutReasonOf(403, LOCKED, '2026-12-09T20:11:02.040Z').location, 'lla')
   assert.equal(logoutReasonOf(401, REMOVED, '2026-12-11T15:00:00.000Z').reason.kind, 'device_removed')
   assert.equal(logoutReasonOf(403, { error: { data: { location: 'lla' } }, date: 'not a date' }, '2026-12-10T09:00:00.000Z').location, 'lla')
+})
+
+// Import full history on 2026-12-25: logged out 20:37:12 while the first import
+// was still being stored; Evolution read `open` until 20:37:56.
+const LOGGED_OUT = '2026-12-25T20:37:12.900Z'
+const at = iso => Date.parse(iso)
+
+test('open with a row last written before our logout is the old session', () => {
+  assert.equal(openIsFromBeforeLogout(LOGGED_OUT, '2026-12-25T20:36:31.200Z', at('2026-12-25T20:37:30Z')), true)
+})
+
+test('open with a row written since is a new link', () => {
+  assert.equal(openIsFromBeforeLogout(LOGGED_OUT, '2026-12-25T20:38:27.000Z', at('2026-12-25T20:38:30Z')), false)
+})
+
+test('open is believed with no logout of ours, or no readable write time', () => {
+  const now = at('2026-12-25T20:37:30Z')
+  assert.equal(openIsFromBeforeLogout(undefined, '2026-12-25T20:36:31.200Z', now), false)
+  assert.equal(openIsFromBeforeLogout(LOGGED_OUT, undefined, now), false)
+  assert.equal(openIsFromBeforeLogout(LOGGED_OUT, 'not a date', now), false)
+})
+
+test('open is believed again once the logout is too old to still be settling', () => {
+  assert.equal(openIsFromBeforeLogout(LOGGED_OUT, '2026-12-25T20:36:31.200Z', at(LOGGED_OUT) + LOGOUT_SETTLE_MAX_MS), false)
 })

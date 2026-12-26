@@ -12,7 +12,7 @@ import { classifyGroupLookupFailure } from '../server/utils/group-lookup-failure
 
 const JID = '120363000000000000@g.us'
 
-test('stock 2.3.7 / reforged <= 3.6.1: the second entry decides', () => {
+test('stock 2.3.7 / automata-whatsapp-server <= 3.6.1: the second entry decides', () => {
   const gone = classifyGroupLookupFailure(404, ['Error fetching group', 'Error: forbidden'], 'x')
   assert.equal(gone.kind, 'gone')
   assert.equal(gone.reason, 'Error: forbidden')
@@ -30,14 +30,14 @@ test('stock shape: gone needs the 404 and an exact text', () => {
   assert.equal(classifyGroupLookupFailure(404, ['Error fetching group', 'Error: forbidden by policy'], 'x').kind, 'other')
 })
 
-test('reforged >= 3.6.2: 403 not a participant and 404 not found are gone', () => {
+test('automata-whatsapp-server >= 3.6.2: 403 not a participant and 404 not found are gone', () => {
   const left = classifyGroupLookupFailure(403, [`This account is not a participant of group "${JID}"`], 'x')
   assert.equal(left.kind, 'gone')
   assert.deepEqual(left.causes, [])
   assert.equal(classifyGroupLookupFailure(404, [`Group "${JID}" not found`], 'x').kind, 'gone')
 })
 
-test('reforged >= 3.6.2: the generic 500 is other, with nothing to read a dead socket from', () => {
+test('automata-whatsapp-server >= 3.6.2: the generic 500 is other, with nothing to read a dead socket from', () => {
   const verdict = classifyGroupLookupFailure(500, ['Error fetching group info'], 'x')
   assert.equal(verdict.kind, 'other')
   assert.equal(verdict.reason, 'Error fetching group info')
@@ -63,7 +63,7 @@ test('no body: the request error is the reason', () => {
   assert.equal(verdict.reason, 'fetch failed')
 })
 
-test('reforged >= 3.6.3: the 500\'s reason names a rate limit or a dead socket', () => {
+test('automata-whatsapp-server >= 3.6.3: the 500\'s reason names a rate limit or a dead socket', () => {
   const generic = ['Error fetching group info']
   const limited = classifyGroupLookupFailure(500, generic, 'x', 'rate-overlimit')
   assert.equal(limited.kind, 'throttled')

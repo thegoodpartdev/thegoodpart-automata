@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { chatJidSchema } from '~~/server/utils/chat-jid'
+import { assertNever } from '#shared/connection'
+import { chatJidSchema, messageIdSchema } from '~~/server/utils/chat-jid'
+import type { WhatsappMediaKind } from '~~/server/utils/chats'
+import type { EvolutionMediatype } from '~~/server/utils/whatsapp-actions'
 
 /**
  * Forward one stored WhatsApp message to another chat, its media included.
@@ -84,7 +87,7 @@ export default defineKindTool({
     sourceJid: chatJidSchema.describe(
       'The chat the message lives in, exactly as list-chats or read-messages return it (e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net)',
     ),
-    messageId: z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/, 'a WhatsApp message id').describe(
+    messageId: messageIdSchema.describe(
       'The message\'s id, exactly as read-messages or search-messages returned it',
     ),
     targetJid: z.string().min(1).describe(
@@ -112,11 +115,8 @@ export default defineKindTool({
     // Unwrapped as read-messages unwraps it (chats.ts), so an edit forwards its new text.
     const text = plainTextOf(row.message)
     if (text !== undefined) {
-      const result = await postEvolutionSend('/message/sendText', targetJid, {
-        number: targetJid,
-        text: withSendDisclaimer(text, sendDisclaimer),
-      }, 30_000)
-      return { ...sendResult(result, { disclaimerAppended: sendDisclaimer }), forwarded: 'text', messageId, from: sourceJid }
+      const result = await sendWhatsappText(targetJid, withSendDisclaimer(text, sendDisclaimer))
+      return { ...sendResult(result, sendDisclaimer), forwarded: 'text', messageId, from: sourceJid }
     }
 
     // ---- Media messages: the connector's own download path, re-sent. ----
@@ -131,18 +131,16 @@ export default defineKindTool({
     // owner's disclaimer under it.
     const original = typeof target.media.node.caption === 'string' ? target.media.node.caption : undefined
     const caption = captionWithDisclaimer(original, sendDisclaimer)
-    const mediatype = mediatypeOf(target.meta.mediaType)
-    // Upload to WhatsApp included; the default 30 s is sized for text.
-    const result = await postEvolutionSend('/message/sendMedia', targetJid, {
-      number: targetJid,
+    const mediatype = mediatypeOf(target.media.kind)
+    const result = await postWhatsappMedia(targetJid, {
       mediatype,
       mimetype: file.mimeType,
-      media: file.data.toString('base64'),
-      ...(file.fileName && { fileName: file.fileName }),
-      ...(caption && { caption }),
-    }, 120_000)
+      bytes: file.data,
+      fileName: file.fileName,
+      caption,
+    })
     return {
-      ...sendResult(result, { disclaimerAppended: sendDisclaimer }),
+      ...sendResult(result, sendDisclaimer),
       forwarded: mediatype,
       messageId,
       from: sourceJid,
@@ -162,17 +160,19 @@ export default defineKindTool({
  * as images (their payload is WebP media with image-derived keys), a voice
  * note as audio, a video note as video.
  */
-function mediatypeOf(mediaType: string): 'image' | 'video' | 'audio' | 'document' {
-  switch (mediaType) {
+function mediatypeOf(kind: WhatsappMediaKind): EvolutionMediatype {
+  switch (kind) {
+    case 'image':
+    case 'sticker':
+      return 'image'
     case 'video':
     case 'video-note':
       return 'video'
     case 'audio':
-    case 'voice':
       return 'audio'
     case 'document':
       return 'document'
     default:
-      return 'image'
+      return assertNever(kind, 'WhatsApp media kind')
   }
 }

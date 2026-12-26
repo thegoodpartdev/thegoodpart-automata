@@ -1,5 +1,13 @@
 import type { AppInstance } from './app-db'
 import type { McpAuth } from './mcp-auth'
+import {
+  extraBackendsText,
+  findDeploymentBackend,
+  memoDeploymentBackends,
+  placeOnDeployment,
+  type BackendsMemo,
+} from './deployment-backends'
+import { parseEvolutionServers, type DeploymentEvolutionServer } from './evolution-servers'
 
 /**
  * The one Evolution API client. Everything funnels through
@@ -22,24 +30,45 @@ import type { McpAuth } from './mcp-auth'
  * guard — see `userSupplied` below.
  */
 
+let serversMemo: BackendsMemo | undefined
+
 /**
- * Compare two Evolution base URLs the way a person would.
+ * This deployment's Evolution servers: `NUXT_EVOLUTION_URL` (named `default`),
+ * then any in `NUXT_EVOLUTION_EXTRA_SERVERS` — see deployment-backends.ts for
+ * the rules. Empty when none is configured (bring-your-own only).
  *
- * A raw string comparison makes a trailing slash, a case change or an added
- * default port look like a different server — and every pre-existing row stored
- * `base_url` copied from `config.evolutionUrl`, so one cosmetic edit to that
- * variable would reclassify all of them as bring-your-own. They would then be
- * host-guarded, and a compose address such as `http://evolution:8080` is
- * correctly refused, so status, QR and sending would all start answering 422.
+ * Throws on a malformed extra list. `plugins/evolution-db-check.ts` calls this
+ * at boot so that refusal stops the server before it serves anything; every
+ * later call reads the memo. Memoised on the raw values rather than once, so
+ * nothing reads runtimeConfig at module load (the TDZ trap, see CLAUDE.md).
  */
-export function sameEvolutionServer(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false
-  try {
-    return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase()
-  }
-  catch {
-    return a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, '')
-  }
+export function deploymentEvolutionServers(): DeploymentEvolutionServer[] {
+  const config = useRuntimeConfig()
+  serversMemo = memoDeploymentBackends(
+    serversMemo,
+    { url: config.evolutionUrl, adminKey: config.evolutionAdminKey, databaseUrl: config.evolutionDatabaseUrl, weight: config.evolutionWeight },
+    extraBackendsText(config.evolutionExtraServers),
+    parseEvolutionServers,
+  )
+  return serversMemo.backends
+}
+
+/**
+ * Where a connection lives: whether on one of this deployment's Evolution
+ * servers (`ours`), and which (`backend`). The rule is `placeOnDeployment`'s;
+ * `onDeploymentServer` and `deploymentServerOf` are its two halves.
+ */
+export function evolutionPlacement(instance: Pick<AppInstance, 'admin_key' | 'base_url'>) {
+  return placeOnDeployment(deploymentEvolutionServers(), instance)
+}
+
+/**
+ * The deployment server a connection is on, or undefined when it is on a
+ * bring-your-own server (or none is configured). An empty `base_url` is the
+ * primary, as it always was.
+ */
+export function deploymentServerOf(instance: Pick<AppInstance, 'admin_key' | 'base_url'>): DeploymentEvolutionServer | undefined {
+  return evolutionPlacement(instance).backend
 }
 
 export interface EvolutionCredentials {
@@ -101,18 +130,17 @@ export function createEvolutionClient(creds: EvolutionCredentials) {
  * can see and act on every user's instance.
  */
 export function evolutionAdminCredentials(
-  server?: Pick<AppInstance, 'base_url' | 'admin_key'>,
+  server: Pick<AppInstance, 'base_url' | 'admin_key'>,
 ): EvolutionCredentials | undefined {
-  const config = useRuntimeConfig()
-
   // A row that carries its own global key is a bring-your-own server, and both
   // halves come from it.
-  if (server?.admin_key) {
+  if (server.admin_key) {
     if (!server.base_url) return undefined
     return { baseUrl: server.base_url, apiKey: server.admin_key, userSupplied: true }
   }
 
-  // No key on the row: this connection uses the deployment default. `base_url`
+  // No key on the row: this connection is on one of our servers, and gets
+  // **that** server's key, never another of ours. `base_url`
   // is stored on EVERY row, including these, so its mere presence does not make
   // a row bring-your-own — reading it that way refuses to delete an ordinary
   // connection, which is exactly the bug this comment replaced.
@@ -121,10 +149,18 @@ export function evolutionAdminCredentials(
   // unusable, and must not be completed from ours: sending our global key to a
   // server the user chose hands them a credential that reaches every account on
   // our Evolution. That is the case this returns undefined for.
-  if (server && !onDeploymentServer(server)) return undefined
+  //
+  // A connection being created on one of our servers takes its credentials from
+  // `deploymentServerAdminCredentials`, for the server `planNewConnection` picked.
+  return deploymentServerAdminCredentials(deploymentServerOf(server))
+}
 
-  if (!config.evolutionUrl || !config.evolutionAdminKey) return undefined
-  return { baseUrl: config.evolutionUrl, apiKey: config.evolutionAdminKey }
+/** One of our servers' own URL and global key, or undefined when either is missing. */
+export function deploymentServerAdminCredentials(
+  server: DeploymentEvolutionServer | undefined,
+): EvolutionCredentials | undefined {
+  if (!server?.url || !server.adminKey) return undefined
+  return { baseUrl: server.url, apiKey: server.adminKey }
 }
 
 /**
@@ -142,13 +178,13 @@ export function evolutionAdminCredentials(
  * existing instance keep working if the deployment URL changes.
  */
 export function credentialsForInstance(instance: Pick<AppInstance, 'base_url' | 'api_key'>): EvolutionCredentials | undefined {
-  const configUrl = useRuntimeConfig().evolutionUrl
-  const baseUrl = instance.base_url || configUrl
+  const servers = deploymentEvolutionServers()
+  const baseUrl = instance.base_url || servers[0]?.url
   if (!baseUrl || !instance.api_key) return undefined
-  // Anything that is not the server we configured is a server a user chose, so
+  // Anything that is not a server we configured is a server a user chose, so
   // it is guarded. Derived rather than stored, so a row that stops matching our
   // configuration starts being guarded rather than quietly staying exempt.
-  return { baseUrl, apiKey: instance.api_key, userSupplied: !sameEvolutionServer(baseUrl, configUrl) }
+  return { baseUrl, apiKey: instance.api_key, userSupplied: !findDeploymentBackend(servers, baseUrl) }
 }
 
 /** For UI API routes, where the instance was read from the app database. */

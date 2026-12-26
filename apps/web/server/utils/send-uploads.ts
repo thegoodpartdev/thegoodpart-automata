@@ -1,6 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { McpAuth } from './mcp-auth'
-import { assertNever } from '#shared/connection'
 // Explicit, not auto-imported: read at module top level (the TDZ rule).
 import { MAX_SEND_FILE_BYTES, MAX_SEND_PHOTO_BYTES, sniffFile } from './file-sniff'
 
@@ -124,18 +123,9 @@ export const SLOT_REFUSALS = {
 
 /** The slot, if open; otherwise the refusal the uploader reads. */
 export function assertSlotOpen(current: SlotState): Extract<SlotState, { state: 'open' }> {
-  switch (current.state) {
-    case 'open':
-      return current
-    case 'unknown':
-    case 'expired':
-    case 'filled': {
-      const { statusCode, message } = SLOT_REFUSALS[current.state]
-      throw createError({ statusCode, statusMessage: message })
-    }
-    default:
-      return assertNever(current, 'upload slot state')
-  }
+  if (current.state === 'open') return current
+  const { statusCode, message } = SLOT_REFUSALS[current.state]
+  throw createError({ statusCode, statusMessage: message })
 }
 
 /**
@@ -148,7 +138,6 @@ export async function fillUploadSlot(
   bytes: Buffer,
   fileName: string | undefined,
 ): Promise<{ fileName: string, size: number, type: string }> {
-
   if (bytes.length === 0) throw createError({ statusCode: 400, statusMessage: 'The upload is empty.' })
   if (bytes.length > MAX_UPLOAD_BYTES) throw createError({ statusCode: 413, statusMessage: `The file is larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.` })
   const type = sniffFile(bytes, fileName)

@@ -27,7 +27,7 @@ export default defineEventHandler(async (event) => {
   return page(nonce, `
     <p>Choose the file to send. It is checked here, then the assistant can send it once.</p>
     <p class="muted">Photos (JPEG, PNG), PDF, Word, Excel, PowerPoint, or plain text/CSV, up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB. This link expires in about ${minutes} min.</p>
-    <input id="file" type="file" accept=".jpg,.jpeg,.png,.pdf,.docx,.xlsx,.pptx,.txt,.csv,.md">
+    <input id="file" type="file" accept=".jpeg,${SENDABLE_EXTENSIONS.map(extension => `.${extension}`).join(',')}">
     <button id="send" disabled>Upload</button>
     <p id="status" role="status"></p>`, `
     const file = document.getElementById('file')

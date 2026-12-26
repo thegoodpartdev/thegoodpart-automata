@@ -2,10 +2,11 @@
 
 ## Which Evolution
 
-The deployment's own Evolution server runs **`evolution-api-reforged` 3.6.3**,
+The deployment's own Evolution server runs **`automata-whatsapp-server` 3.6.13**,
 our fork of Evolution API
-([repo](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged),
-formerly `ju-li/evolution-api-v2`). Every file that names it pins its digest:
+([repo](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server),
+formerly `evolution-api-reforged` and before that `ju-li/evolution-api-v2`;
+older releases and issue links use those names). Every file that names it pins its digest:
 `docker-compose.yml`, `docker-compose.dev.yml`, `docker/aio/Dockerfile` and
 [deploy-railway.md](deploy-railway.md). A bring-your-own Evolution server can
 still be stock `evoapicloud/evolution-api` 2.3.7, so the app works with both.
@@ -13,7 +14,8 @@ Where this page says "2.3.7", the fork behaves the same unless listed here.
 
 What the fork changes, and why we run it:
 
-- **Baileys 7.2.0 instead of 7.0.0-rc.9** (rc14 until 3.5.0, 7.1.0 in 3.5.x). On rc.9, one
+- **Baileys 7.3.0 instead of 7.0.0-rc.9** (rc14 until 3.5.0, 7.1.0 in 3.5.x,
+  7.2.0 in 3.6.0–3.6.3, 7.2.3 in 3.6.4–3.6.7, 7.2.4 in 3.6.8). On rc.9, one
   offline message Baileys can't decode (a reply from a `…@bot` account, for
   example) stops the account's offline queue for the life of the connection.
   The account then reads `open` but receives nothing until Evolution restarts.
@@ -40,7 +42,7 @@ What the fork changes, and why we run it:
   32 characters.
 
 - **Retries stop where they can't succeed** (3.1.0,
-  [#56](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/56)).
+  [#56](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/56)).
   A QR code nobody scans stops after `QRCODE_LIMIT` codes (30 in our compose
   files): the row goes to `close` and the half-made session is cleaned up, so
   Evolution no longer shows QR codes for it at every boot. Opening the pairing
@@ -58,7 +60,7 @@ What the fork changes, and why we run it:
   `EVENT_QUEUE_PERSIST`, `EVENT_QUEUE_ITEM_TIMEOUT_MS`,
   `EVENT_QUEUE_MAX_ENTRY_BYTES`, `EVENT_QUEUE_MAX_LENGTH`; the defaults fit.
 - **Full history means the phone's whole history, not one year** (3.2.0,
-  [#64](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/64)).
+  [#64](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/64)).
   - **Why it was one year:** Baileys never tells WhatsApp how much history it
     wants, and the phone then sends one year.
   - **What changed:** a connection created with **Import full history** now asks
@@ -72,7 +74,7 @@ What the fork changes, and why we run it:
   - **Each history batch is logged at INFO:** `history batch: …` when it arrives
     and `history batch stored: …` once it is written.
 - **Sent messages keep their receipts** (3.3.0,
-  [#67](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/67)).
+  [#67](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/67)).
   - **What went wrong:** WhatsApp's acknowledgement of a message sent through
     the API could arrive before Evolution had stored the message. It was then
     thrown away, and the message read `PENDING` until a later receipt arrived,
@@ -85,7 +87,7 @@ What the fork changes, and why we run it:
     send to tell a working connection from a stuck one. Before 3.3.0 a healthy
     account could be reported as [stuck](#stuck-with-the-socket-dead).
 - **Evolution reports each connection's health** (3.3.0,
-  [#68](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/68)).
+  [#68](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/68)).
   `GET /instance/connectionState` answers a `health` object: when the socket
   last heard from WhatsApp, reconnects and conflicts in the last ten minutes,
   the last message received, sends not yet acknowledged, and a verdict (`ok`,
@@ -94,7 +96,7 @@ What the fork changes, and why we run it:
   by default, only compares it with its own signals; see
   [Evolution's own health report](#evolutions-own-health-report).
 - **A socket that stops working can be rebuilt on its own** (3.3.0,
-  [#69](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/69)).
+  [#69](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/69)).
   - **When:** a connection reads `open` but its websocket is closed, or nothing
     has arrived from WhatsApp for a minute.
   - **What it does:** opens a new socket for that one connection on its stored
@@ -105,27 +107,27 @@ What the fork changes, and why we run it:
     add `WATCHDOG_MODE: on` to the `evolution` service's environment. Read a
     week of those log lines first.
 - **Large history batches survive a restart** (3.3.0,
-  [#74](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/74)).
+  [#74](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/74)).
   A history batch over `EVENT_QUEUE_MAX_ENTRY_BYTES` (8 MiB) used to be
   processed without being written to Redis, so a restart during an import lost
   it, and WhatsApp does not send history twice. Such a batch is now split into
   parts under the limit, each stored and processed on its own; its
   `history batch:` log line shows `part=from-to/total`.
 - **A linked session no longer mutes the phone's notifications** (3.3.1,
-  [#82](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/82)).
+  [#82](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/82)).
   Baileys sent a presence with no `type` (= `available`) on every credentials
   update, so the session read as online even with `alwaysOnline: false`, and
   WhatsApp held back push notifications on the phone until the number was
   unlinked. Those updates no longer send a presence.
 - **Media is downloaded from the right message** (3.3.2,
-  [#86](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/86)).
+  [#86](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/86)).
   `getBase64FromMediaMessage` reloads the stored message by its full key
   (chat, id, direction) instead of the id alone, which could return another
   chat's file when a message id repeated. The same release acks contacts'
   top-level `<status>` stanzas again (upstream 2.3.8), which stopped sessions
   that read `open` from going quiet or dropping about every 50 minutes.
 - **Album items download** (3.3.3,
-  [#91](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/91)).
+  [#91](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/91)).
   Photos and videos sent several at a time sit inside an
   `associatedChildMessage` wrapper, which the media route now unwraps, in any
   nesting order. Since 3.4.2 it unwraps with Baileys' own
@@ -133,7 +135,7 @@ What the fork changes, and why we run it:
   not an edit stored as `protocolMessage.editedMessage`: media in those is still
   refused.
 - **Contacts get their WhatsApp push names** (3.3.4,
-  [#95](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/95)).
+  [#95](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/95)).
   A `"Contact"` row used to keep the first name written to it, often bare
   digits, so group members who aren't saved contacts showed no name. Live
   messages now store the sender's push name, and a history import renames rows
@@ -147,7 +149,7 @@ What the fork changes, and why we run it:
   briefly locks `"Message"`; on a busy server run
   `DROP INDEX CONCURRENTLY IF EXISTS` for both first.
 - **The on-WhatsApp cache expires** (3.4.0,
-  [#99](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/99)).
+  [#99](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/99)).
   With `DATABASE_SAVE_IS_ON_WHATSAPP` on, an hourly purge (and one at startup)
   deletes `"IsOnWhatsapp"` rows not refreshed for
   `DATABASE_SAVE_IS_ON_WHATSAPP_DAYS`, which lookups already ignored; a number
@@ -165,7 +167,7 @@ What the fork changes, and why we run it:
   answering nothing (read as a failure, never as a dead socket), and contacts'
   status updates arrive as messages only when `readStatus` is on.
 - **On-WhatsApp cache writes no longer race** (3.5.1,
-  [#108](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/108),
+  [#108](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/108),
   no database migration). A number saved twice at once used to fail on the
   table's unique index and lose its LID link; now the writes merge. With
   `DATABASE_SAVE_IS_ON_WHATSAPP` on, a LID chat's scope check therefore
@@ -208,6 +210,98 @@ What the fork changes, and why we run it:
     `timed-out` or `unknown`. The app reads both formats, so a stock 2.3.7
     server keeps working. On 3.6.2 alone the `500` names no reason: a
     rate limit or dead socket there reads as an ordinary failed lookup.
+- **Baileys 7.2.3 and safer inserts** (3.6.4–3.6.6, no database migration).
+  Stored sessions keep working, no QR scan.
+  - **Security fix** (3.6.6,
+    [GHSA-gr39-hf76-ppfv](https://github.com/WhiskeySockets/Baileys/security/advisories/GHSA-gr39-hf76-ppfv)).
+    Anyone could send a crafted call that made Evolution resolve a LID to the
+    sender's phone number. Update any Evolution server on an older version.
+  - **A dead connection closes itself** (3.6.6). A keep-alive ping that can't
+    be sent or gets no answer closes the socket with 408, and Evolution
+    reconnects. Before, the account could stay `open` with nothing arriving.
+  - **Chat names over 100 characters and NUL characters no longer fail an
+    insert** (3.6.5). One long name used to lose a batch of a few hundred
+    chats, and a message holding a NUL was not stored. What was lost before
+    the update stays lost.
+  - **A message that is already stored no longer logs an `ERROR` in Postgres**
+    (3.6.6). Each one used to log the full insert statement and the message's
+    key.
+- **Fixes ported from upstream 2.4.0-rc3** (3.6.7, no database migration,
+  Baileys unchanged). Stored sessions keep working, no QR scan.
+  - **Group renames reach the app** (3.6.7,
+    [#133](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/133)).
+    A per-instance webhook can subscribe to `GROUPS_UPDATE`. The app
+    re-registers each connection hourly, so this needs no step from you.
+  - **A pairing code stays the same while it is typed.** Evolution asks
+    WhatsApp for one code per connection attempt. Before, it asked again at
+    every QR refresh (45 s), which cancelled the code on screen and could get
+    the number refused with `rate-overlimit`.
+  - **Messages that arrive in a disappearing-message envelope are stored like
+    any other**, so their text can be read and searched, and an edit updates
+    the original message. Messages stored before the update keep their old
+    form: their text stays missing from reads and searches.
+  - **Media can be sent from an instance that uses a proxy.** Every upload
+    used to fail there while text worked.
+- **Baileys 7.2.4** (3.6.8, no database migration). Stored sessions keep
+  working, no QR scan.
+  - **Learning a username no longer creates a contact.** Baileys 7.2.4
+    reports a username for every user it sees one for, including every member
+    of every group. Without the fork's filter, each would have become a
+    nameless contact and inflated the Contacts count.
+  - **Lists sent with `POST /message/sendList` show only on WhatsApp Web**
+    again, not on the phone apps, and recipients no longer see a "secure
+    service from Meta" notice. The app never sends lists.
+  - **Scheduled messages someone sends you are revealed when posted**, but
+    only to webhooks and chatbots: the stored message keeps its placeholder,
+    so reads and searches still can't show its text.
+- **Baileys 7.3.0, upstream 2.4.0 fixes and hardening** (3.6.9–3.6.11, no
+  database migration). Stored sessions keep working, no QR scan.
+  - **Deleting a contact on the phone no longer creates a contact.**
+  - **Logout and delete work when the socket is already dead.** A connection
+    left `connecting` through an outage can now be logged out or deleted from
+    the app; before, both failed with `Connection Closed`.
+  - **Read receipts reach LID chats.** `mark-whatsapp-read` silently did
+    nothing in a chat addressed by `…@lid`, which most one-to-one chats now are.
+  - **Connecting an account with many groups fetches each group once**, which
+    avoids `rate-overlimit` right after a connect.
+  - **Message text, chat ids and phone numbers stay out of Evolution's log.**
+  - **New QR pairings show as "Automata"** in the phone's Linked Devices
+    (`CONFIG_SESSION_PHONE_CLIENT`). Devices linked earlier keep their name.
+  - **The Evolution Manager UI (`/manager`) and route telemetry are gone.**
+    `TELEMETRY_ENABLED` no longer does anything. Log lines start with
+    `[Automata WhatsApp Server]`.
+  - **`fetchInstances` hides instance tokens unless
+    `AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES=true`.** The app doesn't read
+    them there, and the image's default is `true`.
+  - **An instance proxy on a private address is refused** unless
+    `PROXY_ALLOW_PRIVATE_HOST=true`. The app sets no proxies.
+- **Deleted messages, contact names and pairing** (3.6.12–3.6.13, no database
+  migration, Baileys unchanged). Stored sessions keep working, no QR scan.
+  - **A message deleted for everyone loses its content** (3.6.12). The row
+    stays, marked deleted, without text, caption, media or quoted message. It
+    applies to deletions received live and to ones found in imported history,
+    and only when the author or a group admin deleted it. Searches
+    don't find it, and its file can't be downloaded or forwarded.
+    `read-messages` leaves it out and counts it in `deletedExcluded`, unless
+    called with `includeDeleted: true`, which returns a placeholder without
+    text. The dashboard's Messages table shows it as `[deleted]`.
+  - **Messages deleted before the update keep their content** until you run
+    `prisma/scripts/wipe-deleted-messages.postgresql.sql` from the
+    [server's repo](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/blob/v3.6.13/prisma/scripts/wipe-deleted-messages.postgresql.sql)
+    on the Evolution database. It is optional and **can't be undone**: take a
+    backup first. The app hides that content in reads, searches and downloads
+    either way; a chat's last-message preview in `list-chats` can still show it.
+  - **Stock Evolution 2.3.7 doesn't mark the deletions it receives**, so on such
+    a server a deleted message still reads as an ordinary one.
+  - **Messages no longer overwrite contact names** (3.6.12). Sending a message
+    erased the contact's name, a received one replaced an address-book name,
+    and a group was renamed after whoever spoke last. Names already lost come
+    back only when WhatsApp sends them again.
+  - **A scanned QR code no longer leads to another QR code** (3.6.13). In
+    about 2% of scans the server reconnected before the new credentials were
+    saved, and pairing failed with "Couldn't log in" on the phone.
+  - **Receipts that name no chat are kept** (3.6.13). Each used to fail and
+    drop the other status updates that arrived with it.
 
 ### Moving from stock Evolution 2.3.7
 
@@ -304,7 +398,7 @@ there (`pg_indexes`). The migration doesn't touch them.
 
 **Rolling back to stock 2.3.7** was rehearsed against the migrated schema with
 the index in place
-([fork #33](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/33)
+([fork #33](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/33)
 §5): stock ignores what the fork added, and runs with the unique index as in
 step 6. Nothing the fork's migrations changed is undone by a rollback, and stock
 does not record retried closes or acknowledge status updates, so the problems
@@ -458,6 +552,8 @@ The dashboard's "Last message received" and `lastInboundAt` in
 inbound message, newest first, and stop at the first one. Without the index that
 read would cover every message the account holds on every status poll, so the
 app leaves the time unknown and logs once that the index is missing.
+
+Outgoing webhooks look for new messages through this index every minute.
 
 **Index each chat's messages by time.** This one index serves two reads:
 
@@ -622,8 +718,24 @@ SELECT pg_size_pretty(pg_total_relation_size('"Message"')) AS message_table;
 
 The first reads every row. Run it at a quiet hour.
 
-Two more changes, both for Evolution's own queries rather than this app's. Make
-them as a superuser too.
+The rest are for Evolution's own queries rather than this app's. Make them as a
+superuser too.
+
+**Index the lookups Evolution makes on every message and receipt.** Evolution
+finds a message by its id, counts a chat's unread messages, and marks them read.
+With only its own indexes, each of those reads more of the account than it
+needs, and they run for nearly every event:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "Message_instanceId_keyId_idx"
+  ON "Message" ("instanceId", (key->>'id'));
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS message_unread_ts_idx
+  ON "Message" ("instanceId", (key->>'remoteJid'), status, "messageTimestamp")
+  WHERE (key->>'fromMe')::boolean = false;
+```
+
+Worth it on a large server; a small one won't notice.
 
 **Index `"IsOnWhatsapp"."jidOptions"` (stock 2.3.7 only).** With
 `DATABASE_SAVE_IS_ON_WHATSAPP` on, stock 2.3.7 looks numbers up with
@@ -643,7 +755,7 @@ Qualify `gin_trgm_ops` as for `message_body_trgm` above, and check
 Don't build it on the fork. Since 3.0.0 the fork matches whole `jidOptions`
 entries instead of a `LIKE`, served by its own index
 (`IsOnWhatsapp_jidOptions_elements_idx`, created by its migrations;
-[#32](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/32)).
+[#32](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/32)).
 On the fork the trigram index is never used, and it slows every write to the
 table. Its 3.4.1 migration drops `isonwhatsapp_jidoptions_trgm`; that plain
 `DROP INDEX` waits for queries already running on `"IsOnWhatsapp"`, so on a busy
@@ -738,9 +850,9 @@ Worth knowing before you go looking for a bug:
   paced run does, at the same rate as always — and the webhook's payload is
   only a hint: the name shown is the one WhatsApp gives that lookup. The
   webhook needs an Evolution server that accepts `GROUPS_UPDATE` in a
-  per-instance webhook: stock 2.3.7 and `evolution-api-reforged` up to 3.6.5
-  list only `GROUP_UPDATE`, which never fires, and refuse the real name. The
-  app tries both and falls back to `CONNECTION_UPDATE` alone, so on those
+  per-instance webhook: stock 2.3.7 and `automata-whatsapp-server` up to 3.6.6
+  list only `GROUP_UPDATE`, which never fires, and refuse the real name (3.6.7
+  accepts it). The app tries both and falls back to `CONNECTION_UPDATE` alone, so on those
   servers renames wait for Refresh name or the weekly lookup.
 
   Groups the account has left keep a chat row, so they get looked up too, and
@@ -787,13 +899,34 @@ On Railway, Evolution's Postgres is its own service — use its private URL, and
 note the port there is whatever that service actually listens on (see [Pin the
 ports](deploy-railway.md#pin-the-ports)).
 
+### Photos and videos sent in HD
+
+WhatsApp sends a photo or video chosen as HD twice, as two messages with their
+own ids and files: a compressed copy, then an HD copy that can arrive minutes
+later, sometimes more than an hour. `read-messages` returns both and links them:
+
+- the HD copy carries `hd: true` and `versionOf`, the `id` of the first copy;
+- the first copy carries `hdVersion`, the `id` of the HD one, once it has
+  arrived. This direction needs the [chat index](#indexes-on-evolutions-tables)
+  when the two are on different pages.
+
+A file without `hd` is not necessarily low quality, so compare `width` and
+`height`. The same video in another encoding (HEVC, AV1) carries `versionOf`
+without `hd`.
+
+WhatsApp shows an HD photo as its first copy, and a reaction to the HD copy never
+appears. `send-whatsapp-reaction` therefore sends a reaction to either copy to
+the first one. This covers photos only, not videos.
+
 ## Downloading media
 
 `read-messages` marks a message that carries a file with `hasMedia: true`,
 `mediaType` (`image`, `video`, `video-note`, `audio`, `voice`, `document` or
-`sticker`), `mimetype`, and — when the sender's device said — `fileName` and
-`fileSize`. These keys are additive: a message without a file carries none of
-them. `download-whatsapp-media` fetches the file by the chat's `jid` and the message `id`.
+`sticker`), `mimetype`, and — when the sender's device said — `fileName`,
+`fileSize`, `durationSeconds` (video and audio), `width` and `height`. These keys
+are additive: a message without a file carries none of them. They come back for
+files of any size, including ones too large to download.
+`download-whatsapp-media` fetches the file by the chat's `jid` and the message `id`.
 
 - **Opt-in per token.** Not included in *Everything* or ticked by a preset, so
   no existing token gains it on an upgrade: tick it in the *Files and media*
@@ -825,12 +958,15 @@ them. `download-whatsapp-media` fetches the file by the chat's `jid` and the mes
 - **Small files inline, larger ones by link.** Up to `NUXT_MEDIA_INLINE_MAX_BYTES`
   (5 MiB) the file is in the tool result — images as images, anything else as an
   embedded file. Up to `NUXT_MEDIA_MAX_BYTES` (25 MiB) the tool returns a `url`
-  under `/mcp-media/` instead: signed, valid ten minutes, and followed only with
-  the **same** connector token in the `Authorization` header, after the same
-  scope checks run again. It holds no bytes; following it downloads the file
-  then. Larger files are refused, quoting the size when it is known. The link needs a client that can send that header: one that puts the token in
-  the URL path (`/mcp/<token>`) cannot follow it and should ask for
-  `delivery: "inline"`. Links need `NUXT_PUBLIC_APP_URL`; they are sealed with
+  under `/mcp-media/` instead: sealed, valid ten minutes, and followed with a
+  plain GET — no header, so ChatGPT and connectors with the token in their URL
+  can use it too. The link is the credential for that one file only: following
+  it re-runs the token's checks (still live, holder still reaches the
+  connection, download tool still granted, chat in scope), and revoking or
+  rotating the token kills every link it minted. Anyone who sees the link in
+  those ten minutes can download the file, so treat it like the file. It holds
+  no bytes; following it downloads the file then. Larger files are refused,
+  quoting the size when it is known. Links need `NUXT_PUBLIC_APP_URL`; they are sealed with
   `NUXT_MEDIA_URL_SECRET`, or a random key per process when it is unset (links
   then end on restart; set it for several replicas). The hosted offering issues
   no links without it. Behind a proxy that only
@@ -844,8 +980,8 @@ them. `download-whatsapp-media` fetches the file by the chat's `jid` and the mes
   chats can hold messages with the same id. The app finds the message inside
   the token's chats and sends Evolution its full key (chat, id and direction).
   Stock 2.3.7 downloads from the message the app sends, and
-  evolution-api-reforged from 3.3.2 reloads the message by that full key. Older
-  reforged releases (3.0–3.3.1) reload by the id alone and can fetch another
+  automata-whatsapp-server from 3.3.2 reloads the message by that full key. Older
+  automata-whatsapp-server releases (3.0–3.3.1) reload by the id alone and can fetch another
   chat's file; the app compares the file's SHA-256 with the one WhatsApp
   recorded on the message and refuses a mismatch (409) without returning
   anything. Update to 3.3.2 or later.
@@ -854,10 +990,10 @@ them. `download-whatsapp-media` fetches the file by the chat's `jid` and the mes
   the sender's, and Evolution would fetch whatever address it names — refused
   with 422); a message that records no file location at all (seen on messages
   from WhatsApp's own account, `0@s.whatsapp.net` — not marked `hasMedia`); on
-  evolution-api-reforged, a wrapped message such as a photo sent as part of an
+  automata-whatsapp-server, a wrapped message such as a photo sent as part of an
   album or an edited message (it reloads the stored row and does not unwrap it,
   where stock 2.3.7 downloads the unwrapped node the app sends — 422; album
-  items: [reforged#91](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/91));
+  items: [automata-whatsapp-server#91](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/91));
   and old media WhatsApp no longer holds — Evolution asks the phone to re-upload
   expired media, which works only while the phone is online and still has it.
   In testing, most media more than a couple of weeks old had expired.
@@ -922,11 +1058,15 @@ What the connector does with them:
 - **Phone numbers** are shown as `number` only for chats addressed by phone
   number. A LID chat has no `number`; instead it carries `phoneNumber` in
   `list-chats` (and shows it in the dashboard's Chats table, marked "via LID")
-  **when WhatsApp has revealed it**: Evolution keeps the phone-number form as
-  `remoteJidAlt` on some live messages in the LID chat. History import never
-  carries it, so a LID chat with only imported messages shows no number even
-  when the phone itself shows one. A LID seen with more than one number (or a
-  number with more than one LID) is left unlinked rather than guessed. Nothing
+  **when WhatsApp has revealed it** to this account. Two places say so:
+  Evolution keeps the phone-number form as `remoteJidAlt` on some live messages
+  in the LID chat, and, on our Evolution server (the fork, see "Which
+  Evolution"), the WhatsApp library's own LID → phone-number mapping, which
+  usually covers history-only chats too. Stock Evolution 2.3.7 has only the
+  first, and history import never carries it there, so a LID chat with only
+  imported messages shows no number even when the phone itself shows one. A LID
+  seen with more than one number (including the two places disagreeing), or a
+  number with more than one LID, is left unlinked rather than guessed. Nothing
   else is consulted — not contact names, not the alias's own digits, not data
   from other accounts on the same Evolution server. The chat is still the LID:
   replies and token scope follow its JID, not the number.
@@ -944,9 +1084,11 @@ What the connector does with them:
 
 What it can't do yet:
 
-- **Tell you the phone number behind every LID.** WhatsApp reveals the link
-  only on some live messages, never on imported history, and Evolution has no
-  API for Baileys' own mapping. So `phoneNumber` is partial, and the model is
+- **Tell you the phone number behind every LID.** On stock Evolution 2.3.7
+  the link comes only from some live messages, never from imported history. On
+  our fork the library's mapping fills most of the gap, but a LID it never
+  learned stays unknown, and the app asks about at most 5,000 LID chats per
+  connection per half hour. So `phoneNumber` can be partial, and the model is
   told its absence means "unknown", not "none". It also needs the message
   database: a connection without one never shows it.
 - **Link chats it has no link for.** A LID chat with no revealed number stays
@@ -1134,8 +1276,10 @@ How it works, and what to know about it:
   on screen, the app signs that socket out first, then connects with the number.
   A connection that is linked but dropped is refused (Reconnect it instead), so
   the switch never signs out a working account.
-- **The code changes at every QR rotation** (about once a minute): Evolution asks
-  WhatsApp for a new one each time, and the page shows the current one.
+- **The code can change while the page is open.** The fork asks WhatsApp for one
+  code per pairing socket (3.6.7), so it changes only when that socket times out
+  and Evolution opens another. Older fork versions and stock ask again at every
+  QR rotation, about once a minute. The page shows the current code either way.
 - **Each code prompts the phone that owns the number.** So requests are capped
   per connection (3 per 10 minutes) and per organization (10 per hour), and when
   the page stops waiting (5 minutes) it signs the socket out so Evolution stops
@@ -1293,6 +1437,69 @@ upgraded but has not re-imported still reads as partial. `read-messages` adds a
 on every response. Self-hosted accounts paired before full-history sync existed
 report it too, accurately. Read through `recentHistoryOnly()` in
 `server/utils/instances.ts`, cached five minutes per connection.
+
+## More than one Evolution server
+
+For a deployment that has outgrown one Evolution process or its database. The
+hosted service does this; a self-hosted install with one server never needs to.
+
+Run a second Evolution exactly like the first, on the same image, with **its own
+Postgres, its own Redis** and its own `AUTHENTICATION_API_KEY`. Two servers on
+one database would both open every account's WhatsApp session and replace each
+other forever. Then list it on the app in `NUXT_EVOLUTION_EXTRA_SERVERS`:
+
+```
+NUXT_EVOLUTION_EXTRA_SERVERS=[{"name":"evo2","url":"http://evolution-2:8080","adminKey":"…","databaseUrl":"postgresql://…"}]
+```
+
+- `name`: short id (`a-z`, `0-9`, `-`) for logs and operator mail; `default` is
+  `NUXT_EVOLUTION_URL`.
+- `url`, `adminKey`, `databaseUrl`: as `NUXT_EVOLUTION_URL`,
+  `NUXT_EVOLUTION_ADMIN_KEY` and `NUXT_EVOLUTION_DATABASE_URL` are for the first.
+  `databaseUrl` is required.
+- `weight` (optional, 0 to 100, default 1): the server's share of new
+  connections. `NUXT_EVOLUTION_WEIGHT` is the same for `NUXT_EVOLUTION_URL`.
+
+Every server takes new connections, `NUXT_EVOLUTION_URL` included. Each one goes
+to the server holding the fewest connections ÷ weight, counted from the app's
+own database; a server that fails to create one is skipped for the next. A newly
+added server therefore takes every new connection until it has caught up with
+the others, and a server that loses connections over time wins them back.
+Weight 0 takes none (at least one server must take them). A connection stays on
+the server it was created on: its WhatsApp session lives in that server's
+database, so moving it would cost a new QR scan.
+
+`newSessions`, which once picked the servers taking new connections, is ignored:
+a value that still sets it starts with a warning naming the entry.
+
+**Prepare the new database before it takes connections.** Evolution's migrations
+create its tables, and nothing creates this app's additions. While the tables are
+empty, each takes a moment; run them as a superuser once Evolution has started:
+
+- every index in [Indexes on Evolution's tables](#indexes-on-evolutions-tables)
+  that applies to the fork: `message_instance_ts_idx`,
+  `message_instance_chat_ts_idx`, `message_lid_alt_idx`, `message_body_trgm`,
+  `Message_instanceId_keyId_idx` and `message_unread_ts_idx`. If the first
+  server has others, match it: compare `pg_indexes` on both.
+  There's no Telegram schema here, so run
+  `CREATE EXTENSION pg_trgm SCHEMA public;` first and use `public.gin_trgm_ops`;
+- the `ALTER TABLE "Message" SET (autovacuum_…)` statement from the same section.
+  The app's migration only reaches its own database.
+
+The app logs a missing index once per database, naming it
+(`message database evo:server:evo2`).
+
+The app logs `[evolution] deployment servers: …` at boot (hosts only), and the
+operator's mail about a stuck session names the server to restart. A malformed
+value refuses to start rather than dropping an entry: connections on a server
+the app no longer knows would be treated as someone else's and stop working. For
+the same reason, **never remove an entry that connections still point at**, and
+don't change a server's address — each connection stores the URL it was created
+on. To stop using a server for new connections, give it `"weight":0`
+(`NUXT_EVOLUTION_WEIGHT=0` for the first). The boot line marks such a server
+`[no new connections]` and any other weight than 1 `[weight N]`; each new
+connection logs which server it went to and the counts it was picked on, when
+there was a choice.
 
 ## Bring your own Evolution server
 

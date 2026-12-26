@@ -1,6 +1,6 @@
 import type { AppInstance } from './app-db'
 import type { Actor } from './org'
-import type { BridgeSessionState } from './telegram'
+import type { BridgeSessionState, TelegramAdminCredentials } from './telegram'
 import { TELEGRAM_RECENT_HISTORY_DAYS } from '#shared/history'
 
 /**
@@ -61,8 +61,21 @@ export async function provisionTelegramInstance(actor: Actor, input: TelegramPro
   // wrong database from an account with no chats, which otherwise look alike.
   if (server?.dbUrl) await probePgConnection(server.dbUrl, { requireTable: 'telegram.messages' })
 
-  const creds = telegramAdminCredentials(server ? { base_url: server.baseUrl, admin_key: server.adminKey } : undefined)
-  if (!creds) {
+  // A user's own bridge is the only candidate. Otherwise every deployment bridge
+  // taking new connections (weight above 0), best first (`planNewConnection`).
+  const plan = server ? undefined : await planNewConnection('telegram', deploymentTelegramBridges())
+  const candidates: { creds: TelegramAdminCredentials, where: string }[] = []
+  if (server) {
+    const creds = telegramAdminCredentials({ base_url: server.baseUrl, admin_key: server.adminKey })
+    if (creds) candidates.push({ creds, where: 'a user-supplied bridge' })
+  }
+  else {
+    for (const bridge of plan!.ranked) {
+      const creds = deploymentBridgeAdminCredentials(bridge)
+      if (creds) candidates.push({ creds, where: `the deployment bridge "${bridge.name}"` })
+    }
+  }
+  if (!candidates.length) {
     throw createError({
       statusCode: 422,
       statusMessage: 'No Telegram bridge is available. Set NUXT_TELEGRAM_URL and NUXT_TELEGRAM_ADMIN_KEY '
@@ -70,29 +83,46 @@ export async function provisionTelegramInstance(actor: Actor, input: TelegramPro
     })
   }
 
-  const admin = createTelegramAdminBridge(creds)
   const name = generateInstanceName()
 
-  let session: { id: string, apiKey: string }
-  try {
-    session = await admin.createSession(name)
+  // The first bridge that creates the session gets the connection. One of ours
+  // that cannot — down, refusing its key, or without Telegram credentials — is
+  // logged and the next is tried, never one of weight 0.
+  // The answer, when none could, is about the first: the one the plan wanted.
+  // A create whose answer was lost (a timeout after the bridge made the session)
+  // leaves an unlinked session there, as a failed create always could.
+  let created: { creds: TelegramAdminCredentials, where: string, admin: ReturnType<typeof createTelegramAdminBridge>, session: { id: string, apiKey: string } } | undefined
+  let firstError: unknown
+  for (const [index, { creds, where }] of candidates.entries()) {
+    const admin = createTelegramAdminBridge(creds)
+    try {
+      created = { creds, where, admin, session: await admin.createSession(name) }
+      break
+    }
+    catch (error) {
+      if (index === 0) firstError = error
+      const next = candidates[index + 1]
+      console.error(`[telegram] could not create a session on ${where}: ${httpStatusOf(error) ?? (error as Error | undefined)?.message}${next ? `; trying ${next.where}` : ''}`)
+    }
   }
-  catch (error) {
-    const status = httpStatusOf(error)
-    console.error(`[telegram] could not create a session on ${creds.userSupplied ? 'a user-supplied' : 'the deployment'} bridge: ${status ?? (error as Error | undefined)?.message}`)
-    if (status === 401) {
+
+  if (!created) {
+    const userSupplied = candidates[0]!.creds.userSupplied
+    if (httpStatusOf(firstError) === 401) {
       throw createError({ statusCode: 422, statusMessage: 'The Telegram bridge refused the admin key.' })
     }
-    if (isTelegramNotConfigured(error)) {
+    if (isTelegramNotConfigured(firstError)) {
       throw createError({
         statusCode: 422,
-        statusMessage: creds.userSupplied
+        statusMessage: userSupplied
           ? 'Telegram is not set up on your bridge: set TELEGRAM_API_ID and TELEGRAM_API_HASH on it and restart it.'
           : telegramNotConfiguredMessage(),
       })
     }
     throw createError({ statusCode: 502, statusMessage: 'Could not reach the Telegram bridge to create the connection.' })
   }
+
+  const { creds, admin, session } = created
 
   let record: AppInstance
   try {
@@ -115,6 +145,8 @@ export async function provisionTelegramInstance(actor: Actor, input: TelegramPro
     await admin.deleteSession(session.id).catch(() => {})
     throw error
   }
+
+  if (plan?.why) console.log(`[telegram] new connection ${record.id} on ${created.where} (connections: ${plan.why})`)
 
   // Outside the block above, as in provisionWhatsappInstance: a missing alert
   // subscription is not worth tearing down a working connection, and the hourly

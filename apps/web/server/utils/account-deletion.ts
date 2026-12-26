@@ -52,7 +52,7 @@ import { accountDeletedNoticeEmail } from '../emails/account'
  * nothing ties its rows to a connection, and the message-DB connection is
  * read-only — writing to Evolution's tables from here would break that rule.
  * Its rows are bounded by age in Evolution instead (hourly purge since fork
- * 3.4.0, evolution-api-reforged#99). The PostHog person goes through the cloud
+ * 3.4.0, automata-whatsapp-server#99). The PostHog person goes through the cloud
  * service's `analytics-erasure` consumer on `user.deleted`; backups and logs
  * age out.
  */

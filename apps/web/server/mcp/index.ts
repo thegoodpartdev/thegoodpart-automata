@@ -18,8 +18,9 @@ export default defineMcpHandler({
 
     if (!auth) {
       // 401 + WWW-Authenticate. Never 200-with-an-error-body: to a client that
-      // reads like a tool that ran and declined.
-      return mcpUnauthorized()
+      // reads like a tool that ran and declined. With OAuth on, the challenge
+      // tells an OAuth client where to sign in (`resource_metadata`).
+      return mcpUnauthorized('invalid_token', event)
     }
 
     // A valid credential beyond its organization's limits: 403, never 401,

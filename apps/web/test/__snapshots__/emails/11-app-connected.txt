@@ -1,0 +1,25 @@
+Subject: Claude (claude.ai) can now use Sales WhatsApp
+Preview: If this wasn’t you, revoke its access on the connection’s page.
+
+NEW CONNECTION
+
+An app signed in to Sales WhatsApp.
+
+You approved Claude (claude.ai) to use Sales WhatsApp through your account. It can do what the approved token allows until you revoke it.
+
+When: 7 Nov 2026, 22:02 UTC
+
+App: Claude (claude.ai)
+
+Review access: https://mcp.getautomata.app/instances/SAMPLE-id
+
+Button not working? Paste this link into your browser:
+https://mcp.getautomata.app/instances/SAMPLE-id
+
+---
+
+Didn’t do this? Revoke the token on the connection’s page and change your password: someone signed in to Automata as you.
+
+--
+You’re getting this because an app was connected to Sales WhatsApp in Acme on Automata with your account.
+Operational Intelligence Inc. · 418 Broadway #6722 · Albany, NY 12207, USA

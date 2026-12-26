@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeftIcon, CheckIcon, MailIcon } from '@lucide/vue'
+import { toast } from 'vue-sonner'
 import { assertNever } from '#shared/connection'
 
 /**
@@ -11,6 +12,8 @@ import { assertNever } from '#shared/connection'
  *   1. pick a connector        ConnectionCreateForm's picker
  *   2. name + credentials      its form for the chosen kind
  *   3. scan (WhatsApp/Telegram) the kind's panel in `setup` mode
+ *      test (mailbox)          ImapConnectionTest: can its search look inside
+ *                              emails, and if not, store email text (#331)?
  *   4. first connector token   McpTokens, its create dialog opened from here
  *   5. update mail             self-hosted only: breaking changes and
  *                              security advisories, nothing else
@@ -27,7 +30,6 @@ import { assertNever } from '#shared/connection'
  * The run in progress carries on through `welcome:active`, which lasts for this
  * page load only; middleware/auth.global.ts reads it.
  */
-type Step = 'pick' | 'details' | 'pair' | 'token' | 'updates'
 
 const route = useRoute()
 const { user, onboarding, refresh: refreshSession } = useSession()
@@ -57,18 +59,27 @@ const { data: summary, error: summaryError } = await useAsyncData(
 handlesErrorItself(summaryError)
 const connectionKind = computed(() => summaryError.value ? undefined : summary.value?.instance.kind)
 
-/** Whether a kind is linked by scanning a code on a phone. */
-function pairs(k: InstanceKind): boolean {
+/**
+ * The step after a kind's connection exists: scanning a code on a phone, the
+ * mailbox's search test, or straight to connecting an AI.
+ */
+function stepAfterCreate(k: InstanceKind): 'pair' | 'test' | 'token' {
   switch (k) {
     case 'whatsapp':
     case 'telegram':
-      return true
-    case 'postgres':
+      return 'pair'
     case 'imap':
-      return false
+      return 'test'
+    case 'postgres':
+      return 'token'
     default:
       return assertNever(k, 'connection kind')
   }
+}
+
+/** Whether a kind is linked by scanning a code on a phone. */
+function pairs(k: InstanceKind): boolean {
+  return stepAfterCreate(k) === 'pair'
 }
 
 // Read once: the flag is cleared as soon as a connector is picked, and the
@@ -94,23 +105,28 @@ async function start() {
 }
 watch(kind, (picked) => { if (picked) void start() })
 
-const step = computed<Step>(() => {
+const step = computed<OnboardingStep>(() => {
   const k = connectionKind.value
   if (!connectionId.value || !k) return kind.value ? 'details' : 'pick'
   const asked = route.query.step
   if (asked === 'updates' && offersUpdates) return 'updates'
+  if (asked === 'test' && stepAfterCreate(k) === 'test') return 'test'
   if (asked === 'token') return 'token'
-  return pairs(k) ? 'pair' : 'token'
+  return stepAfterCreate(k)
 })
 
-/** The steps this run has, in order: no scan for a database or mailbox, no updates on the hosted service. */
+/**
+ * The steps this run has, in order: no scan for a database or mailbox, a test
+ * for a mailbox only, no updates on the hosted service.
+ */
 const steps = computed(() => {
   const k = connectionKind.value ?? kind.value
   return [
     { id: 'pick' as const, title: 'Pick a connector' },
     { id: 'details' as const, title: 'Name and credentials' },
     ...(!k || pairs(k) ? [{ id: 'pair' as const, title: 'Scan the QR code' }] : []),
-    { id: 'token' as const, title: 'Create a token' },
+    ...(k && stepAfterCreate(k) === 'test' ? [{ id: 'test' as const, title: 'Test connection' }] : []),
+    { id: 'token' as const, title: 'Connect your AI' },
     ...(offersUpdates ? [{ id: 'updates' as const, title: 'Stay informed' }] : []),
   ]
 })
@@ -119,31 +135,68 @@ const currentIndex = computed(() => steps.value.findIndex(s => s.id === step.val
 /**
  * The step Back returns to, if any. Only steps after the connection exists:
  * back to the form would create a second connection, so the first of them
- * (scan, or token for a database or mailbox) has none.
+ * (scan, or token for a database) has none. Nor does the mailbox's token
+ * step: its test moves on by itself when search works.
  */
-const previousStep = computed<Step | undefined>(() => {
+const previousStep = computed<OnboardingStep | undefined>(() => {
   const before = steps.value[currentIndex.value - 1]?.id
   return before === 'pair' || before === 'token' ? before : undefined
 })
 
-function goTo(next: Step) {
+// Each step shown, for the setup funnel (composables/analytics.ts): the
+// steps differ only in the query string, which analytics never sees.
+watch(step, (shown) => {
+  track('onboarding_step_viewed', {
+    step: shown,
+    kind: connectionKind.value ?? kind.value,
+    connection_id: connectionKind.value ? connectionId.value : undefined,
+  })
+}, { immediate: true })
+
+function goTo(next: OnboardingStep) {
   return navigateTo({ query: { connection: connectionId.value, step: next } })
 }
 
 async function created(instance: { id: string, kind: InstanceKind }) {
-  await navigateTo({ query: { connection: instance.id, step: pairs(instance.kind) ? 'pair' : 'token' } })
+  await navigateTo({ query: { connection: instance.id, step: stepAfterCreate(instance.kind) } })
 }
 
 // ── step 3 ────────────────────────────────────────────────────────────────
 const paired = ref(false)
 
+/** The panel says so on every change into a linked mode; counted once. */
+function onPaired() {
+  if (paired.value) return
+  paired.value = true
+  if (connectionId.value && connectionKind.value) {
+    track('onboarding_paired', { connection_id: connectionId.value, kind: connectionKind.value })
+  }
+}
+
+/**
+ * The connection went away while its pairing screen was open — the unpaired
+ * cleanup after an hour, or deleted elsewhere. Back to the form for the same
+ * connector, as "Delete and try again" does; the panel would otherwise poll a
+ * connection that is not there, with nothing on screen to get out.
+ */
+let restarting = false
+async function connectionGone() {
+  if (restarting) return
+  restarting = true
+  const k = connectionKind.value
+  if (k && connectionId.value) track('onboarding_connection_gone', { connection_id: connectionId.value, kind: k })
+  toast.info('That connection no longer exists. Set it up again.')
+  await navigateTo({ query: k ? { kind: k } : {} })
+  restarting = false
+}
+
 // ── step 4 ────────────────────────────────────────────────────────────────
-const tokens = ref<{ openCreate: () => void } | null>(null)
+/** Once set, the step shows "Which AI do you use?" in place of the permissions. */
 const tokenCreated = ref(false)
 
-function afterToken() {
+function afterToken(how: 'finished' | 'skip_for_now') {
   if (offersUpdates) return goTo('updates')
-  return finish()
+  return finish(how)
 }
 
 // ── step 5 ────────────────────────────────────────────────────────────────
@@ -167,9 +220,15 @@ async function subscribe() {
 const { busy: finishing, run: runFinish } = useApiAction()
 
 /** Finish or skip: either way setup is over, and the connection's page (or the list) is next. */
-async function finish() {
+async function finish(how: AnalyticsEvents['onboarding_ended']['how']) {
   const done = await runFinish(clearOnboarding, { failure: 'Could not finish setup' })
   if (!done) return
+  track('onboarding_ended', {
+    how,
+    step: step.value,
+    kind: connectionKind.value,
+    connection_id: connectionKind.value ? connectionId.value : undefined,
+  })
   await navigateTo(connectionKind.value && connectionId.value ? `/instances/${connectionId.value}` : '/instances/new')
 }
 </script>
@@ -189,9 +248,6 @@ async function finish() {
           A few steps to give your AI assistant its first connection.
         </p>
       </div>
-      <Button variant="ghost" size="sm" :disabled="finishing" @click="finish">
-        Skip setup
-      </Button>
     </div>
 
     <!--
@@ -265,59 +321,81 @@ async function finish() {
         :id="connectionId"
         can-manage
         setup
-        @paired="paired = true"
+        @paired="onPaired"
+        @gone="connectionGone"
       />
       <InstanceTelegram
         v-else-if="connectionKind === 'telegram'"
         :id="connectionId"
         can-manage
         setup
-        @paired="paired = true"
+        @paired="onPaired"
+        @gone="connectionGone"
       />
 
-      <div class="flex justify-end">
+      <!-- Finish later: the one way off this step that is not success. A
+           Telegram password nobody knows, a bridge that is down, a session that
+           dropped — the connection's own page has delete, reconnect and pairing
+           for all of them. -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <Button variant="ghost" :disabled="finishing" @click="finish('finish_later')">
+          Finish later
+        </Button>
         <Button :disabled="!paired" @click="goTo('token')">
           Continue
         </Button>
       </div>
     </section>
 
-    <!-- ── 4: first token ────────────────────────────────────────────────── -->
-    <section v-else-if="step === 'token' && connectionId && connectionKind" class="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Create your first connector token</CardTitle>
-          <CardDescription>
-            A token is what your AI assistant signs in with. It reaches this connection and no
-            other, you choose what it may do, and you can revoke it at any time.
-            Once it is created, the next screen shows how to add it to your AI assistant.
-          </CardDescription>
-        </CardHeader>
-        <CardContent class="flex flex-wrap gap-3">
-          <Button v-if="previousStep" variant="outline" :disabled="finishing" @click="goTo(previousStep)">
-            <ArrowLeftIcon />
-            Back
-          </Button>
-          <Button v-if="!tokenCreated" @click="tokens?.openCreate()">
-            Create token
-          </Button>
-          <Button v-else :disabled="finishing" @click="afterToken">
-            {{ offersUpdates ? 'Continue' : 'Finish setup' }}
-          </Button>
-          <Button v-if="!tokenCreated" variant="ghost" :disabled="finishing" @click="afterToken">
-            Skip for now
-          </Button>
-        </CardContent>
-      </Card>
+    <!-- ── 3: test (mailbox) ─────────────────────────────────────────────── -->
+    <section v-else-if="step === 'test' && connectionId" class="max-w-xl space-y-4">
+      <div>
+        <h2 class="font-heading text-lg font-semibold">
+          Test the connection
+        </h2>
+        <p class="mt-1 text-sm text-muted-foreground">
+          Your mailbox is connected. One check that your AI assistant can search inside your emails.
+        </p>
+      </div>
+      <ImapConnectionTest :id="connectionId" @done="goTo('token')" @gone="connectionGone" />
+    </section>
 
+    <!-- ── 4: first token ────────────────────────────────────────────────── -->
+    <section v-else-if="step === 'token' && connectionId && connectionKind" class="space-y-4">
+      <div v-if="!tokenCreated" class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 class="font-heading text-lg font-semibold">
+            Choose what your AI may do
+          </h2>
+          <p class="mt-1 text-sm text-muted-foreground">
+            It reaches this {{ describeKind(connectionKind) }} and nothing else. You can
+            change or disconnect it any time.
+          </p>
+        </div>
+        <Button v-if="previousStep" variant="outline" size="sm" :disabled="finishing" @click="goTo(previousStep)">
+          <ArrowLeftIcon />
+          Back
+        </Button>
+      </div>
+
+      <!-- Setup mode: the create flow inline, no token list, then "Which AI
+           do you use?" inline in its place. Skip for now moves on like Finish. -->
       <McpTokens
-        ref="tokens"
         :instance-id="connectionId"
         :kind="connectionKind"
+        :connection-label="summary?.instance.label"
         :connected="true"
         can-manage
+        setup
         @created="tokenCreated = true"
-      />
+        @skip="afterToken('skip_for_now')"
+      >
+        <template #done>
+          <Button :disabled="finishing" @click="afterToken('finished')">
+            {{ offersUpdates ? 'Continue' : 'Finish setup' }}
+          </Button>
+        </template>
+      </McpTokens>
     </section>
 
     <!-- ── 5: update mail (self-hosted only) ─────────────────────────────── -->
@@ -356,15 +434,13 @@ async function finish() {
                 and used for these emails only.
               </p>
             </div>
+            <!-- No Back: the step before made the token, and reopening it
+                 would offer to make another. -->
             <div class="flex flex-wrap gap-3">
-              <Button v-if="previousStep" variant="outline" :disabled="subscribing || finishing" @click="goTo(previousStep)">
-                <ArrowLeftIcon />
-                Back
-              </Button>
               <Button :disabled="subscribing || !email.trim()" @click="subscribe">
                 {{ subscribing ? 'Signing up…' : 'Sign me up' }}
               </Button>
-              <Button variant="ghost" :disabled="finishing" @click="finish">
+              <Button variant="ghost" :disabled="finishing" @click="finish('no_thanks')">
                 No thanks
               </Button>
             </div>
@@ -382,7 +458,7 @@ async function finish() {
               <CheckIcon class="size-4 text-primary" />
               You're on the list.
             </p>
-            <Button :disabled="finishing" @click="finish">
+            <Button :disabled="finishing" @click="finish('finished')">
               Finish setup
             </Button>
           </template>

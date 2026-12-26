@@ -851,6 +851,31 @@ export class SessionSync {
     await this.store.setGap(chatId)
   }
 
+  /**
+   * Store what reached a chat since `since` (ms), after a send whose message
+   * teleproto couldn't name (#471). teleproto never dispatches the updates in a
+   * request's own answer, so live sync does not bring that message.
+   *
+   * Picked by date, not from `maxMessageId`: a reply may already be stored above
+   * the missing message. When the newest page has nothing of ours, or can't be
+   * fetched, the chat gets `gap_since`. Never throws: the send succeeded.
+   */
+  async refetchSince(chatId: string, peer: Api.TypeInputPeer, since: number): Promise<void> {
+    await this.guard('refetch after a send', async () => {
+      let found = false
+      try {
+        const page = await this.history(peer, { offsetId: 0 })
+        const recent = page.messages.filter(message => (dateOf(message) ?? 0) * 1000 >= since)
+        await this.saveMessages(recent, page.entities)
+        // In Saved Messages, Telegram does not mark the account's own messages `out`.
+        found = recent.some(message => chatId === this.meId || (message instanceof Api.Message && message.out))
+      }
+      finally {
+        if (!found) await this.store.setGap(chatId)
+      }
+    })
+  }
+
   // ── backfill ───────────────────────────────────────────────────────────────
 
   /**

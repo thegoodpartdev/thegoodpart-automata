@@ -3,40 +3,41 @@
 // fresh process the first followed link could arrive before anything loaded
 // them: load them here too, as `mcp-tools.get.ts` does.
 import '#nuxt-mcp-toolkit/tools.mjs'
+import { timingSafeEqual } from 'node:crypto'
 
 /**
  * Follow a signed media URL minted by `download-whatsapp-media` / `download-telegram-media`.
  *
- * MCP side of the auth split: the bearer token is required here exactly as on
- * `/mcp` (never a cookie — `isMcpPath` covers this prefix, so the session
- * middleware skips it and the path is redacted from logs), and it must be the
- * token the URL was minted for. Then every check the tool ran is run again —
- * the token may have been narrowed or revoked since: the opt-in tool still
- * granted, the costly-tools budget, the chat in scope, the message in that chat.
- * Only then is the file fetched, fresh; nothing was stored when the URL was made.
+ * The link is the credential, and only for one message's file: no
+ * `Authorization` header is read, because the clients that most need a link —
+ * ChatGPT, connectors with the token in their URL — fetch it with a plain GET.
+ * Holding it is proof this server issued it (AES-256-GCM, `verifyMediaRef`),
+ * so the token it names is resolved by id (`resolveMcpAuthForMediaLink`), and
+ * then every check the tool ran is run again — the token may have been
+ * narrowed, revoked or rotated since: token live and its holder still reaching
+ * the connection, the link's secret fingerprint still the token's, the opt-in
+ * tool still granted, the costly-tools budget, the chat in scope, the message
+ * in that chat. Only then is the file fetched, fresh; nothing was stored when
+ * the URL was made. Never a cookie: `isMcpPath` covers this prefix, so the
+ * session middleware skips it, and the path is redacted from logs.
  *
- * No usable token = 401, before the link is opened. Anything that does not
- * match answers 404, saying no more about a URL than that it leads nowhere —
- * except an expired one followed with its own token, which says so (410), since
- * "call the tool again" is the useful answer then.
+ * A link that does not open, or whose token no longer works, answers 404 and
+ * says no more; an expired one says so (410), since "call the tool again" is
+ * the useful answer then.
  */
 export default defineEventHandler(async (event) => {
-  // The token first, before the link is even opened: a request without a usable
-  // token gets 401 whatever the link is — genuine, expired or made up — so a
-  // sealed URL held without its token cannot tell which. A valid token of
-  // anyone else gets 404 for every link; only the link's own token learns that
-  // it expired (410).
-  const auth = await resolveMcpAuth(event)
-  if (!auth) return mcpUnauthorized()
-
   const check = verifyMediaRef(getRouterParam(event, 'blob'))
-  if (!check.ok && check.reason === 'invalid') throw createError({ statusCode: 404, statusMessage: 'Not Found' })
-  const { ref } = check
-  if (auth.tokenId !== ref.t || auth.instance.id !== ref.i || auth.kind !== ref.k) {
+  if (!check.ok) {
+    if (check.reason === 'expired') {
+      throw createError({ statusCode: 410, statusMessage: 'This download link has expired. Call the download tool again for a new one.' })
+    }
     throw createError({ statusCode: 404, statusMessage: 'Not Found' })
   }
-  if (!check.ok) {
-    throw createError({ statusCode: 410, statusMessage: 'This download link has expired. Call the download tool again for a new one.' })
+  const { ref } = check
+
+  const auth = await resolveMcpAuthForMediaLink(ref.t)
+  if (!auth || auth.instance.id !== ref.i || auth.kind !== ref.k || !sameStamp(auth.secretStamp, ref.s)) {
+    throw createError({ statusCode: 404, statusMessage: 'Not Found' })
   }
 
   const refusal = await mcpLimitRefusal(auth.instance.org, auth.tokenId, auth.limits)
@@ -63,15 +64,6 @@ export default defineEventHandler(async (event) => {
     countToolCall(auth.instance.org, auth.tokenId, tool, ok)
     recordToolCall(auth, { tool, ok, reason: undefined, userAgent: getRequestHeader(event, 'user-agent') })
   }
-  const headers = (mimeType: string, fileName: string | undefined, length?: number) => setResponseHeaders(event, {
-    'content-type': mimeType,
-    ...(length !== undefined && { 'content-length': length }),
-    'content-disposition': attachmentDisposition(fileName),
-    'cache-control': 'no-store, private',
-    'x-content-type-options': 'nosniff',
-    'content-security-policy': 'default-src \'none\'; sandbox',
-    'referrer-policy': 'no-referrer',
-  })
   const maxBytes = mediaMaxBytes()
 
   switch (auth.kind) {
@@ -96,7 +88,7 @@ export default defineEventHandler(async (event) => {
         throw error
       }
       try {
-        headers(file.mimeType, file.fileName, file.data.length)
+        setMediaHeaders(event, file.mimeType, file.fileName, file.data.length)
         record(await pipeMediaToResponse(event, file.data, maxBytes, file.data.length))
       }
       finally {
@@ -132,7 +124,7 @@ export default defineEventHandler(async (event) => {
         }
         // The bridge reports a size only when it is exact (a document's, or the
         // photo size it downloads) and fails a stream that ends short of it.
-        headers(opened.meta.mimeType, opened.meta.fileName, opened.meta.size)
+        setMediaHeaders(event, opened.meta.mimeType, opened.meta.fileName, opened.meta.size)
         record(await pipeMediaToResponse(event, opened.body, opened.cap, opened.meta.size))
       }
       finally {
@@ -146,3 +138,9 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 404, statusMessage: 'Not Found' })
   }
 })
+
+function sameStamp(current: string, sealed: string): boolean {
+  const a = Buffer.from(current)
+  const b = Buffer.from(sealed)
+  return a.length === b.length && timingSafeEqual(a, b)
+}

@@ -1,7 +1,9 @@
 import { z } from 'zod'
+// Explicit, not auto-imported: read at module top level (the TDZ rule).
+import { GROUP_JID } from '~~/server/utils/chat-jid'
 
 const body = z.object({
-  jid: z.string().regex(/^[\d-]+@g\.us$/, 'Not a WhatsApp group id').max(64),
+  jid: z.string().regex(GROUP_JID, 'Not a WhatsApp group id').max(64),
 })
 
 /**

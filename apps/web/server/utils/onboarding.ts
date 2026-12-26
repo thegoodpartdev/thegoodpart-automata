@@ -6,14 +6,19 @@ import type { Actor } from './org'
  * name it and give credentials, scan for WhatsApp/Telegram, mint the first
  * token, and on a self-hosted install offer update mail).
  *
- * **Only the first admin of a new organization sees it.** `createOrganizationFor`
- * — the one path that makes an organization, run by signup and by signup's
- * verification — writes the user's id to `app.organizations.onboarding_for`;
- * picking a connector clears it (as do finishing and skipping), so setup is
- * offered until it is started, never again after it is abandoned. Existing organizations have none, invited
- * members never match it, and accepting an invitation moves a user to an
- * organization that does not name them. Presentation only: every step uses the
- * ordinary routes and their checks.
+ * **Who sees it: the first admin of a new organization, and any admin of an
+ * organization with no connections.** `createOrganizationFor` — the one path
+ * that makes an organization, run by signup and by signup's verification —
+ * writes the user's id to `app.organizations.onboarding_for`; picking a
+ * connector clears it (as do finishing and skipping). Invited members never
+ * match it, and accepting an invitation moves a user to an organization that
+ * does not name them. Apart from that flag, an admin whose organization has no
+ * connection at all is sent here too, in place of the bare create page: so
+ * someone who walks away before creating one, or deletes the last, comes back
+ * to setup, while anyone who walked away after creating one gets the ordinary
+ * screens. Members never: they usually joined to use what an admin assigns.
+ * The update-mail step stays the first admin's alone. Presentation only:
+ * every step uses the ordinary routes and their checks.
  *
  * **Update mail (self-hosted only).** The admin's address leaves the install
  * only when they submit it, to `selfHostUpdatesUrl` (our cloud service's
@@ -27,10 +32,25 @@ const UPDATES_PER_HOUR = 5
 const HOUR_MS = 60 * 60_000
 const updateAttempts = new Map<string, number[]>()
 
-/** What `/api/auth/me` says about setup: present only while it is this user's to do. */
-export function onboardingFor(actor: Actor): { updates: boolean } | undefined {
-  if (actor.role !== 'admin' || actor.org.onboarding_for !== actor.user.id) return undefined
-  return { updates: selfHostUpdatesUrl() !== undefined }
+/**
+ * What `/api/auth/me` says about setup: present only while it is this user's
+ * to do. The connection check runs only for an admin not on a first run, and a
+ * failed read is a 503 like the rest of that response.
+ */
+export async function onboardingFor(actor: Actor): Promise<{ updates: boolean } | undefined> {
+  if (actor.role !== 'admin') return undefined
+  if (actor.org.onboarding_for === actor.user.id) return { updates: selfHostUpdatesUrl() !== undefined }
+  try {
+    const sql = await appDb()
+    const [row] = await sql<{ any: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM app.instances WHERE org = ${actor.org.id}) AS any
+    `
+    return row?.any ? undefined : { updates: false }
+  }
+  catch (error) {
+    console.error('[onboarding] could not count connections for organization', actor.org.id, error)
+    throw appDbUnavailable(error)
+  }
 }
 
 /** Finish or skip setup. Conditional on it still being this user's, so it never clears someone else's. */

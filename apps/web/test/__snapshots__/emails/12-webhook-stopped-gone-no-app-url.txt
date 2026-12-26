@@ -1,0 +1,17 @@
+Subject: A webhook on Sales WhatsApp stopped
+Preview: New messages are no longer being sent to it.
+
+WEBHOOK STOPPED
+
+A webhook on Sales WhatsApp stopped.
+
+New messages are no longer being sent. It answered “410 Gone”, which asks us to stop, so we turned the webhook off.
+
+Endpoint: n8n.example.com
+
+---
+
+The connection itself and its connected AIs aren’t affected.
+
+--
+You’re getting this because you manage Sales WhatsApp in your organization on Automata.

@@ -8,7 +8,7 @@ import type { AppInstance } from '~~/server/utils/app-db'
  *   dev  http://host.docker.internal:3000/api/webhook/evolution
  *   prod https://<app>/api/webhook/evolution
  *
- * Two jobs, both hints:
+ * Three jobs, all hints:
  *
  *   - `connection.update`: a connection's state may have changed — hand it to
  *     `evaluateConnectionHealth`.
@@ -17,8 +17,12 @@ import type { AppInstance } from '~~/server/utils/app-db'
  *     puts them first in the account's next paced lookup. The subject in the
  *     payload is never stored; the name is read from WhatsApp.
  *
- * Nothing else is dispatched — a `MESSAGES_UPSERT` or a `QRCODE_UPDATED`
- * delivery is acked and dropped.
+ *   - `messages.upsert`: a message arrived, sent only for a connection with an
+ *     active outgoing webhook. `hintNewMessage` looks for it in Evolution's
+ *     database soon after. Of the payload only the send time is used, and only
+ *     to decide how far back to look.
+ *
+ * Nothing else is dispatched — a `QRCODE_UPDATED` delivery is acked and dropped.
  *
  * **The payload is a hint, never a fact.** Its `state` is not read. Evolution v2
  * does not sign deliveries, the global webhook sends no headers whatsoever, and
@@ -91,7 +95,17 @@ export default defineEventHandler(async (event) => {
   // config flags use, so accept both rather than depend on which one arrives.
   const name = typeof payload?.instance === 'string' ? payload.instance.trim() : ''
   const kind = String(payload?.event ?? '').toLowerCase().replace(/_/g, '.')
-  if ((kind !== 'connection.update' && kind !== 'groups.update') || !name) return { ok: true }
+  if (!name) return { ok: true }
+
+  // Before the lookup below: a busy account sends many of these a second, and
+  // the hint resolves the connection once per scan instead.
+  if (kind === 'messages.upsert') {
+    const at = hintedAt(payload?.data, Date.now())
+    if (at !== undefined) hintNewMessage(name, at)
+    return { ok: true }
+  }
+
+  if (kind !== 'connection.update' && kind !== 'groups.update') return { ok: true }
 
   const instance = await findInstanceByName(name)
   // Unknown name: another deployment's instance, a deleted connection, or a

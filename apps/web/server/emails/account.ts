@@ -10,7 +10,7 @@ import type { EmailBrand, RenderedEmail } from './layout.ts'
  * registered, email-change verification, email-changed notice, invitation,
  * password reset (self and admin-requested), password-changed notice,
  * connector token request, account-deleted notice, weekly tool-call limit
- * notices (near and reached).
+ * notices (near and reached), app-connected notice (OAuth).
  * Copy comes from the "Account emails" boards on the Claude Design canvas;
  * the differences from it, and why, are listed in the PR that added them.
  *
@@ -452,6 +452,84 @@ export function toolCallsLimitReachedEmail(p: ToolCallLimitMail, brand: EmailBra
       !p.url && body('Open Billing in Automata to upgrade.'),
       divider(),
       secondary('This notice goes out once a week at most, to the organization’s admins.'),
+    ],
+  }, brand)
+}
+
+// ── 11 · an app signed in with your account (OAuth, to the token's holder) ──
+
+export function appConnectedEmail(p: {
+  /** The client's own name for itself, when it gave one. Never trusted alone: the host is shown beside it. */
+  clientName?: string
+  /** Who asked, as the consent screen showed it. */
+  clientHost: string
+  /** False for a dynamically registered client: name and host are only what it said. */
+  verified: boolean
+  connectionName: string
+  orgName: string
+  connectedAt: Date
+  /** The connection's page, where the token can be revoked. Absent without `NUXT_PUBLIC_APP_URL`. */
+  url?: string
+}, brand: EmailBrand): RenderedEmail {
+  const host = singleLine(p.clientHost) || 'an app'
+  const app = p.clientName ? `${nameOr(p.clientName, host)} (${host})` : host
+  const connection = nameOr(p.connectionName, 'a connection')
+  const org = nameOr(p.orgName, 'your organization')
+  return renderEmail({
+    subject: `${app} can now use ${connection}`,
+    preview: 'If this wasn’t you, revoke its access on the connection’s page.',
+    reason: `You’re getting this because an app was connected to ${connection} in ${org} on Automata with your account.`,
+    blocks: [
+      eyebrow('New connection'),
+      heading(`An app signed in to ${connection}.`),
+      lead(`You approved ${app} to use ${connection} through your account. It can do what the approved token allows until you revoke it.`),
+      rows([['When', formatDateTime(p.connectedAt)]]),
+      body('App: ', { strong: app }),
+      !p.verified && body('This app registered itself, so its name is only what it says about itself.'),
+      p.url && button('Review access', p.url),
+      p.url && pasteLink('Button not working? Paste this link into your browser:', p.url),
+      !p.url && body('Open the connection in Automata and look under Connector tokens to review or revoke it.'),
+      divider(),
+      secondary({ strong: 'Didn’t do this?' }, ' Revoke the token on the connection’s page and change your password: someone signed in to Automata as you.'),
+    ],
+  }, brand)
+}
+
+// ── 12 · a webhook stopped sending (to whoever manages the connection) ─────
+
+export function webhookStoppedEmail(p: {
+  connectionName: string
+  orgName: string
+  /** Host only: a webhook URL's path can be a secret. */
+  host: string
+  /**
+   * `failing`: about a day with no success. `gone`: the endpoint answered 410.
+   * `creator_lost_access`: whoever set it up no longer manages the connection.
+   */
+  reason: 'failing' | 'gone' | 'creator_lost_access'
+  /** The connection's page. Absent without `NUXT_PUBLIC_APP_URL`. */
+  url?: string
+}, brand: EmailBrand): RenderedEmail {
+  const connection = nameOr(p.connectionName, 'a connection')
+  const org = nameOr(p.orgName, 'your organization')
+  const why = {
+    failing: 'It hasn’t accepted a single message for about a day, so we turned the webhook off.',
+    gone: 'It answered “410 Gone”, which asks us to stop, so we turned the webhook off.',
+    creator_lost_access: 'The person who set it up no longer manages this connection, so we paused the webhook.',
+  }[p.reason]
+  return renderEmail({
+    subject: `A webhook on ${connection} stopped`,
+    preview: 'New messages are no longer being sent to it.',
+    reason: `You’re getting this because you manage ${connection} in ${org} on Automata.`,
+    blocks: [
+      eyebrow('Webhook stopped'),
+      heading(`A webhook on ${connection} stopped.`),
+      lead(`New messages are no longer being sent. ${why}`),
+      body('Endpoint: ', { strong: nameOr(p.host, 'unknown') }),
+      p.url && button('Open the connection', p.url),
+      p.url && pasteLink('Button not working? Paste this link into your browser:', p.url),
+      divider(),
+      secondary('The connection itself and its connected AIs aren’t affected.'),
     ],
   }, brand)
 }

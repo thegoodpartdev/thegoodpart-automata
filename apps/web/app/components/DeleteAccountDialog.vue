@@ -137,7 +137,7 @@ async function destroy() {
             <template v-if="preview.mode === 'account-and-org'">
               <p v-if="preview.org">
                 You are the only member of <span class="font-medium">{{ preview.org.name }}</span>,
-                so the organization is deleted too<template v-if="preview.connections.length">,
+                so the organization will be deleted too<template v-if="preview.connections.length">,
                   with every connection in it:</template><template v-else>.</template>
               </p>
               <ul v-if="preview.connections.length" class="list-disc space-y-0.5 pl-5">
@@ -148,22 +148,23 @@ async function destroy() {
               </ul>
               <p v-if="preview.connections.length">
                 Everything stored for them — messages, chats, email headers —
-                is deleted, and every connector token stops working. Your
-                databases and mailboxes themselves are not touched.
+                will be deleted, and every connector token will stop working.
+                Your databases and mailboxes themselves won't be touched.
               </p>
               <p v-if="cancelsPlan">
-                The organization's paid plan is cancelled.
+                The organization's paid plan will be cancelled immediately,
+                not at the end of the billing period.
               </p>
             </template>
 
             <template v-else>
               <p v-if="preview.org">
                 Your organization <span class="font-medium">{{ preview.org.name }}</span>
-                and its connections stay; you are removed from it.
+                and its connections will stay; you will be removed from it.
               </p>
               <p v-if="preview.liveTokens">
                 {{ preview.liveTokens }} connector token{{ preview.liveTokens === 1 ? '' : 's' }}
-                issued to you stop{{ preview.liveTokens === 1 ? 's' : '' }} working.
+                issued to you will stop working.
               </p>
             </template>
           </div>

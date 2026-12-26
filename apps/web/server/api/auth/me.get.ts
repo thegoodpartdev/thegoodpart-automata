@@ -1,5 +1,5 @@
 import type { AppUser } from '~~/server/utils/app-db'
-import type { Promo } from '~~/server/utils/promo'
+import type { Promo } from '#shared/promo'
 
 /**
  * Current session, or `{ user: null }`. Deliberately not a 401: the client
@@ -64,7 +64,9 @@ export default defineEventHandler(async (event) => {
   if (!user) return { user: null }
 
   const actor = await loadActor(user)
-  const plan = actor ? await planSummary(actor.org.id) : undefined
+  const [plan, onboarding] = actor
+    ? await Promise.all([planSummary(actor.org.id), onboardingFor(actor)])
+    : [undefined, undefined]
 
   return {
     user: { id: user.id, email: user.email, name: user.name },
@@ -75,9 +77,10 @@ export default defineEventHandler(async (event) => {
           // organization's switch, decided once (`mayCreateConnections`). Read
           // with the membership, so no extra query.
           canCreateConnections: mayCreateConnections(actor),
-          // First-run setup, while it is this admin's to do — absent
-          // otherwise. See server/utils/onboarding.ts.
-          onboarding: onboardingFor(actor),
+          // First-run setup, while it is this admin's to do (or their
+          // organization has no connection) — absent otherwise. See
+          // server/utils/onboarding.ts.
+          onboarding,
           org: { id: actor.org.id, name: actor.org.name, ...plan },
         }
       : null,

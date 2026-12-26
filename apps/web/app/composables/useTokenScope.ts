@@ -4,14 +4,13 @@ import { TOOL_CATEGORIES, TOOL_CATEGORY_COPY, type ToolCategory } from '#shared/
 export interface McpToolInfo {
   name: string
   title: string
-  description: string
   readOnly: boolean
   /** Not covered by "All actions": granted only when ticked by name (`optIn` on the server's `defineKindTool`). */
   optIn?: boolean
   /** Which group the setup screens list it in (`category` on `defineKindTool`). */
-  category?: ToolCategory
-  /** One plain sentence for people (`summary` on `defineKindTool`); `description` is the model's. */
-  summary?: string
+  category: ToolCategory
+  /** One plain sentence for people (`summary` on `defineKindTool`). */
+  summary: string
   /** Delivers a message and applies the send disclaimer (`sends` on `defineKindTool`). */
   sends?: boolean
   /** Still callable, offered only to a token that already names it. */
@@ -81,6 +80,26 @@ export interface TokenScope {
   table_names: string[]
 }
 
+/** What a token on this kind of connection is scoped by, as the setup screens word it. */
+/** When a new token stops working, as the expiry pickers offer it (token create/request, consent). */
+export type ExpiryChoice = '30d' | '90d' | '1y' | 'never'
+export const EXPIRY_CHOICES: readonly ExpiryChoice[] = ['30d', '90d', '1y', 'never']
+export const EXPIRY_WORDS: Record<ExpiryChoice, string> = { '30d': 'In 30 days', '90d': 'In 90 days', '1y': 'In 1 year', 'never': 'Never' }
+
+export function reachNounOf(kind: InstanceKind): 'Chats' | 'Folders' | 'Tables' {
+  switch (kind) {
+    case 'whatsapp':
+    case 'telegram':
+      return 'Chats'
+    case 'imap':
+      return 'Folders'
+    case 'postgres':
+      return 'Tables'
+    default:
+      return assertNever(kind, 'connection kind')
+  }
+}
+
 export function openScope(): TokenScope {
   return {
     all_tools: true,
@@ -110,6 +129,42 @@ export function readOnlyScope(readToolNames: string[]): TokenScope {
     all_tables: true,
     table_names: [],
   }
+}
+
+/**
+ * Whether a new token on this kind of connection starts with the read tools
+ * only — which is also whether its starting scope needs the tool catalogue.
+ *
+ * A switch over the kind rather than a family test: a mailbox is a messaging
+ * kind, yet starts read-only because drafting writes into it. A new kind
+ * falling off the wrong side of this is not a cosmetic miss: the catalogue
+ * never loads, `defaultScopeFor()` returns no tool names, and `scopeSchema`
+ * then refuses with "Select at least one action" — a validation error the user
+ * did nothing to cause.
+ */
+export function startsReadOnly(kind: InstanceKind): boolean {
+  switch (kind) {
+    case 'postgres':
+    case 'imap':
+      return true
+    case 'whatsapp':
+    case 'telegram':
+      return false
+    default:
+      return assertNever(kind, 'connection kind')
+  }
+}
+
+/**
+ * A new token's starting scope, shared by the create dialog and the OAuth
+ * consent screen. A WhatsApp or Telegram token starts open, as it always has; a
+ * Postgres or mailbox token starts read-only (`readOnlyScope`), with the read
+ * tools from the server's catalogue. Opt-in tools stay unticked: a preset must
+ * never grant what "All actions" withholds.
+ */
+export function defaultScopeFor(kind: InstanceKind, tools?: readonly McpToolInfo[]): TokenScope {
+  if (!startsReadOnly(kind)) return openScope()
+  return readOnlyScope((tools ?? []).filter(t => t.readOnly && !t.optIn).map(t => t.name))
 }
 
 /**
@@ -302,7 +357,7 @@ export function toolsByCategory(tools: readonly McpToolInfo[], scope: TokenScope
     .map((category: ToolCategory) => ({
       category,
       ...TOOL_CATEGORY_COPY[category],
-      tools: tools.filter(tool => (tool.category ?? 'read') === category
+      tools: tools.filter(tool => tool.category === category
         && (!tool.deprecated || scope.tool_names.includes(tool.name))),
     }))
     .filter(group => group.tools.length > 0)

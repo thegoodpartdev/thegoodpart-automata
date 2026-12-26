@@ -9,13 +9,16 @@ import type { Db } from './db.ts'
  *            v1 (every organization before it, kept for good): 1 connection,
  *               1 connector token, 1 user, no weekly limit
  *          Both: WhatsApp cannot opt in to a full history import at pairing
- *          (disk), Telegram history capped, Telemetry required
+ *          (disk), Telegram history capped, Telemetry required, 100 MB of
+ *          stored email text (search inside emails, #331), no outgoing
+ *          webhooks (#272)
  *   pro    7-day trial (card upfront), then a flat monthly price with five
  *          users included and a per-seat price beyond; everything unlimited
+ *          but stored email text, 1 GB
  *
- * The web app enforces limits but knows no plan: it reads three numbers per
+ * The web app enforces limits but knows no plan: it reads these numbers per
  * organization (`max_connections`, `max_tokens`, `max_members`,
- * `max_tool_calls_per_week`, NULL = unlimited) and two flags, both set on Free: `recent_history_only` (WhatsApp
+ * `max_tool_calls_per_week`, `max_storage_bytes`, `max_webhooks`, NULL = unlimited) and two flags, both set on Free: `recent_history_only` (WhatsApp
  * connections may not import full history; false = they may) and
  * `tool_calls_required` (Free records every MCP tool call and its reason, with
  * no way to turn that off). Plus the defaults a new organization is born with.
@@ -39,9 +42,17 @@ export type PlanName = 'free' | 'pro'
  * history already imported is never deleted by it, in either direction.
  */
 export const FREE_TIERS = {
-  1: { connections: 1, tokens: 1, members: 1, toolCallsPerWeek: null, recentHistoryOnly: true },
-  2: { connections: 5, tokens: 5, members: 1, toolCallsPerWeek: 10_000, recentHistoryOnly: true },
+  1: { connections: 1, tokens: 1, members: 1, toolCallsPerWeek: null, recentHistoryOnly: true, storageBytes: 100 * 1024 ** 2, webhooks: 0 },
+  2: { connections: 5, tokens: 5, members: 1, toolCallsPerWeek: 10_000, recentHistoryOnly: true, storageBytes: 100 * 1024 ** 2, webhooks: 0 },
 } as const
+
+/**
+ * Stored email text (#331) is the one thing Pro is limited on: it is disk we
+ * pay for per byte, kept for as long as the mailbox is connected. Full drops
+ * the oldest text, never refuses (imap-body-store.ts in the web app). More is
+ * to be sold separately.
+ */
+export const PRO_STORAGE_BYTES = 1024 ** 3
 
 export type FreeTier = keyof typeof FREE_TIERS
 
@@ -89,10 +100,10 @@ export async function writeEntitlementDefaults(db: Db): Promise<void> {
   await db`
     INSERT INTO app.entitlement_defaults
       (id, max_connections, max_tokens, max_members, plan_label, tool_calls_required, recent_history_only,
-       free_tier, max_tool_calls_per_week)
+       free_tier, max_tool_calls_per_week, max_storage_bytes, max_webhooks)
     VALUES
       ('new_organization', ${free.connections}, ${free.tokens}, ${free.members}, 'Free', true, ${free.recentHistoryOnly},
-       ${CURRENT_FREE_TIER}, ${free.toolCallsPerWeek})
+       ${CURRENT_FREE_TIER}, ${free.toolCallsPerWeek}, ${free.storageBytes}, ${free.webhooks})
     ON CONFLICT (id) DO UPDATE SET
       max_connections     = EXCLUDED.max_connections,
       max_tokens          = EXCLUDED.max_tokens,
@@ -102,6 +113,8 @@ export async function writeEntitlementDefaults(db: Db): Promise<void> {
       recent_history_only = EXCLUDED.recent_history_only,
       free_tier           = EXCLUDED.free_tier,
       max_tool_calls_per_week = EXCLUDED.max_tool_calls_per_week,
+      max_storage_bytes = EXCLUDED.max_storage_bytes,
+      max_webhooks = EXCLUDED.max_webhooks,
       updated             = now()
   `
 }
@@ -129,7 +142,8 @@ export async function applyPlanEntitlements(db: Db, orgId?: string): Promise<Pla
   const rows = await db<PlanChange[]>`
     WITH tier AS (
       SELECT * FROM jsonb_to_recordset(${db.json(tiers)}::jsonb) AS t(
-        tier int, connections int, tokens int, members int, "toolCallsPerWeek" int, "recentHistoryOnly" boolean)
+        tier int, connections int, tokens int, members int, "toolCallsPerWeek" int, "recentHistoryOnly" boolean,
+        "storageBytes" bigint, webhooks int)
     ),
     next AS (
       SELECT o.id, o.plan_label AS previous, f.*,
@@ -153,6 +167,8 @@ export async function applyPlanEntitlements(db: Db, orgId?: string): Promise<Pla
       max_tokens          = CASE WHEN next.is_pro THEN NULL ELSE next.tokens END,
       max_members         = CASE WHEN next.is_pro THEN NULL ELSE next.members END,
       max_tool_calls_per_week = CASE WHEN next.is_pro THEN NULL ELSE next."toolCallsPerWeek" END,
+      max_storage_bytes = CASE WHEN next.is_pro THEN ${PRO_STORAGE_BYTES}::bigint ELSE next."storageBytes" END,
+      max_webhooks = CASE WHEN next.is_pro THEN NULL ELSE next.webhooks END,
       tool_calls_required = NOT next.is_pro,
       recent_history_only = NOT next.is_pro AND next."recentHistoryOnly",
       plan_label          = next.label

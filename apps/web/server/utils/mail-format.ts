@@ -141,6 +141,13 @@ export async function foldersToRead(
       message: `This mailbox has no folder "${folder}". Take folder paths from list-mail-folders, exactly as listed.`,
     })
   }
+  if (found.notSyncedBecause === 'no_uidvalidity') {
+    throw createError({
+      statusCode: 409,
+      message: `The mail server gives the folder "${folder}" no stable message ids (it reports no UIDVALIDITY), `
+        + 'so this connector does not sync it and its emails cannot be listed or searched here.',
+    })
+  }
   if (!found.synced) {
     throw createError({
       statusCode: 409,

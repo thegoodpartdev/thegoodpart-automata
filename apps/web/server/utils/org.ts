@@ -710,8 +710,10 @@ export type TokenAccess = 'manage' | 'use'
  *
  * `manage` is whoever manages the token's connection (`managesInstance`: an
  * admin of its organization, or the member who created it and still reaches
- * it) — edit scope, revoke, rotate. `use` is the member the token was issued to
- * — revoke and rotate only, never scope. Everything else is 404, including a
+ * it) — edit scope, revoke. `use` is the member the token was issued to
+ * — revoke and rotate only, never scope. Rotating is the holder's alone
+ * whatever `can` says (`rotateToken` checks `assigned_to`), since it returns
+ * the secret. Everything else is 404, including a
  * member asking about a colleague's token on a connection they share but did
  * not create: they cannot see that it exists.
  */

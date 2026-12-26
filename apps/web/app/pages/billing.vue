@@ -2,7 +2,7 @@
 import { CreditCardIcon, SparklesIcon } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { TELEGRAM_FULL_HISTORY_DAYS, TELEGRAM_HISTORY_MESSAGES_PER_CHAT, TELEGRAM_RECENT_HISTORY_DAYS } from '#shared/history'
-import { PRO_PRICE_USD } from '#shared/plan-copy'
+import { FREE_STORAGE, PRO_PRICE_USD, PRO_STORAGE } from '#shared/plan-copy'
 
 /**
  * The organization's plan: what it is on, what it holds against the limits,
@@ -41,6 +41,8 @@ interface BillingResponse {
   }
   limits: { connections?: number, tokens?: number, members?: number, toolCallsPerWeek?: number } | null
   overLimit: boolean
+  /** The organization's storage (imap-db.ts `OrgStorage`; email text is its only use today). */
+  storage: { usedBytes: number, limitBytes?: number, storedSince?: string }
   /** The cloud service could not be reached; usage and limits are still shown. */
   billingUnavailable?: boolean
   includedSeats: number
@@ -166,6 +168,20 @@ const weekly = computed(() => {
     resets,
   }
 })
+
+// The organization's storage, shown wherever a limit applies — on the hosted
+// service, every plan. Only stored email text (#331) uses it today.
+const storage = computed(() => {
+  const s = data.value?.storage
+  if (!s || s.limitBytes === undefined) return undefined
+  return {
+    used: formatSize(s.usedBytes),
+    limit: formatSize(s.limitBytes),
+    usedBytes: s.usedBytes,
+    limitBytes: s.limitBytes,
+    fullSince: s.storedSince ? new Date(s.storedSince).toLocaleDateString() : undefined,
+  }
+})
 </script>
 
 <template>
@@ -201,8 +217,8 @@ const weekly = computed(() => {
         <template #description>
           <p class="mt-1 text-sm text-muted-foreground">
             Nothing has been deleted. Only the oldest connector tokens on your
-            oldest connections, up to the plan's limits, keep working, and
-            nothing new can be added until you upgrade or remove what is over
+            oldest connections, up to the plan's limits, keep working, webhooks
+            send nothing, and nothing new can be added until you upgrade or remove what is over
             the limit.
           </p>
         </template>
@@ -233,21 +249,43 @@ const weekly = computed(() => {
             </div>
           </dl>
 
-          <div v-if="weekly" class="rounded-md border p-4">
-            <p class="text-xs text-muted-foreground">
-              Tool calls this week
-            </p>
-            <p class="mt-1 text-lg font-medium" :class="weekly.reached ? 'text-destructive' : ''">
-              {{ weekly.used }}<span class="text-sm text-muted-foreground"> / {{ weekly.limit }}</span>
-            </p>
-            <p class="mt-1 text-xs text-muted-foreground">
-              <template v-if="weekly.reached">
-                Limit reached: connectors answer tool calls with an error until the count starts again on {{ weekly.resets }}.
-              </template>
-              <template v-else>
-                Starts again on {{ weekly.resets }} (Monday 00:00 UTC).
-              </template>
-            </p>
+          <!-- One row: side by side when both apply; Pro has no weekly limit, so storage alone. -->
+          <div v-if="weekly || storage" class="grid gap-4" :class="weekly && storage ? 'sm:grid-cols-2' : ''">
+            <div v-if="weekly" class="rounded-md border p-4">
+              <p class="text-xs text-muted-foreground">
+                Tool calls this week
+              </p>
+              <p class="mt-1 text-lg font-medium tabular-nums" :class="weekly.reached ? 'text-destructive' : ''">
+                {{ weekly.used }}<span class="text-sm text-muted-foreground"> / {{ weekly.limit }}</span>
+              </p>
+              <p class="mt-1 text-xs text-muted-foreground">
+                <template v-if="weekly.reached">
+                  Limit reached: connectors answer tool calls with an error until the count starts again on {{ weekly.resets }}.
+                </template>
+                <template v-else>
+                  Starts again on {{ weekly.resets }} (Monday 00:00 UTC).
+                </template>
+              </p>
+            </div>
+
+            <div v-if="storage" class="rounded-md border p-4">
+              <p class="text-xs text-muted-foreground">
+                Storage
+              </p>
+              <p class="mt-1 text-lg font-medium tabular-nums">
+                {{ storage.used }}<span class="text-sm text-muted-foreground"> / {{ storage.limit }}</span>
+              </p>
+              <StorageBar class="mt-2" :used="storage.usedBytes" :limit="storage.limitBytes" />
+              <p class="mt-2 text-xs text-muted-foreground">
+                Used by the email text of mailboxes with Store email text on server turned on.
+                <template v-if="storage.fullSince">
+                  Full: text of emails older than {{ storage.fullSince }} isn't kept, to make room for new ones.
+                </template>
+                <template v-else>
+                  When it is full, the oldest emails' text is dropped to make room for new ones.
+                </template>
+              </p>
+            </div>
           </div>
 
           <p class="text-sm text-muted-foreground">
@@ -305,7 +343,9 @@ const weekly = computed(() => {
               (Free: up to {{ perChat }} messages per chat)
             </li>
             <li>Unlimited requests*<template v-if="weekly"> (Free: {{ weekly.limit }} tool calls a week)</template></li>
-            <li>Telemetry optional, off by default</li>
+            <li>{{ PRO_STORAGE }} storage (Free: {{ FREE_STORAGE }})</li>
+            <li>Webhooks: new WhatsApp messages sent to your own URL</li>
+            <li>Telemetry off by default</li>
           </ul>
           <p class="mt-3 text-xs text-muted-foreground">
             * Subject to generous rate limits. Rate limits are to protect our servers from abuse.

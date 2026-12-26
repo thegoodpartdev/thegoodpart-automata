@@ -9,7 +9,8 @@ export default defineKindTool({
     + 'how many emails are synced and unread in each. Folder `path` is what list-emails and '
     + 'search-emails take as `folder`. `synced: false` folders (All Mail, Junk, Trash, and '
     + 'folders that cannot hold mail) exist on the server but are not synced, so nothing in '
-    + 'them can be listed or searched. `serverMessages` is what the server reported the folder '
+    + 'them can be listed or searched; `notSyncedBecause: "no_uidvalidity"` marks a folder the '
+    + 'mail server gives no stable message ids, which is skipped for that reason. `serverMessages` is what the server reported the folder '
     + 'holds; when `history.complete` is false, older mail in that folder has not been synced '
     + '(`history.stopped` says if a limit stopped it).',
   annotations: {

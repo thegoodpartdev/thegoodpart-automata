@@ -59,7 +59,7 @@ export default defineKindTool({
 
     try {
       const result = await bridge.send(target, body)
-      return sendDisclaimer ? { ...result, disclaimerAppended: sendDisclaimer } : result
+      return { ...result, ...disclaimerField(sendDisclaimer) }
     }
     catch (error) {
       relayBridgeError(error, 'send the message')

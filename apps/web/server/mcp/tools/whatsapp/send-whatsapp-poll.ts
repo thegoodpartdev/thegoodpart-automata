@@ -1,4 +1,6 @@
 import { z } from 'zod'
+// Explicit, not auto-imported: read at module top level (the TDZ rule).
+import { whatsappRecipientSchema } from '~~/server/utils/chat-jid'
 
 /** WhatsApp's poll question limit, which the token's disclaimer counts against. */
 const MAX_QUESTION = 255
@@ -23,7 +25,7 @@ export default defineKindTool({
     + 'toward its 255 characters; when one was, the response names it in `disclaimerAppended`.',
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   inputSchema: {
-    number: z.string().min(1).describe('Recipient: a chat\'s full jid exactly as list-chats or read-messages return it, or, for someone with no existing chat, a phone number in international format, digits only, e.g. 5511999999999'),
+    number: whatsappRecipientSchema,
     question: z.string().min(1).max(MAX_QUESTION).describe('The question, at most 255 characters including any disclaimer'),
     options: z.array(z.string().min(1).max(100)).min(2).max(10).describe('2 to 10 distinct answers'),
     selectableCount: z.number().int().min(0).max(10).default(1).describe('How many answers a voter may pick; 0 means any number'),
@@ -32,6 +34,6 @@ export default defineKindTool({
     const { sendDisclaimer } = useMcpAuth()
     const name = pollQuestionWithDisclaimer(question, sendDisclaimer, MAX_QUESTION)
     const result = await sendWhatsApp('/message/sendPoll', number, { number, name, values: options, selectableCount })
-    return sendResult(result, { disclaimerAppended: sendDisclaimer })
+    return sendResult(result, sendDisclaimer)
   },
 })

@@ -285,6 +285,14 @@ export interface OrgLimits {
    * `false` (the column default) is no restriction. See `historyLimited`.
    */
   recent_history_only?: boolean
+  /**
+   * Bytes of stored email text (#331, `app.mail_bodies.body_bytes`) across
+   * the organization's mail connections. Postgres `bigint`, so a string.
+   * Reaching it drops the oldest text; nothing is refused.
+   */
+  max_storage_bytes?: string
+  /** Outgoing webhooks the organization may run (webhooks.ts). */
+  max_webhooks?: number
 }
 
 /**
@@ -510,6 +518,37 @@ export interface AppMcpToken {
    * approved request until they rotate ("Get token").
    */
   secret_issued: boolean
+  /**
+   * Set on an OAuth grant: the client the holder signed in from. Its access
+   * and refresh tokens live in `app.oauth_tokens`; `token_hash` is then the
+   * hash of a value nobody holds. See oauth.ts.
+   */
+  oauth_client_id?: string
+  /** Who the grant is for across registrations (CIMD URL, or DCR redirect origin). */
+  oauth_client_key?: string
+}
+
+/** A client that has asked to sign users in. See oauth.ts. */
+export interface AppOAuthClient {
+  id: string
+  kind: 'cimd' | 'dcr'
+  client_name?: string
+  redirect_uris: unknown
+  metadata_fetched_at?: string
+  last_used_at?: string
+  created?: string
+}
+
+/** One OAuth access or refresh token, stored hashed. See oauth.ts. */
+export interface AppOAuthToken {
+  hash: string
+  token_id: string
+  kind: 'access' | 'refresh'
+  family: string
+  expires_at: string
+  used_at?: string
+  replaced_by?: string
+  created?: string
 }
 
 /** One recorded MCP tool call. See tool-calls.ts. */
@@ -537,4 +576,55 @@ export interface AppMcpTokenClient {
   first_seen: string
   last_seen: string
   sessions: number
+}
+
+export type WebhookStatus = 'active' | 'paused' | 'disabled'
+/** Why a webhook is not active. `failing` and `gone` go with `disabled`, the others with `paused`. */
+export type WebhookStatusReason = 'user' | 'creator_lost_access' | 'failing' | 'gone'
+
+/**
+ * One outgoing webhook (webhooks.ts). `signing_secret` and `header_value` are
+ * secrets, and `url` can carry one in its path: none of the three is ever logged.
+ */
+export interface AppWebhook {
+  id: string
+  instance: string
+  created_by?: string
+  url: string
+  /** Chat ids that send; absent = every chat. */
+  sources?: string[]
+  text_only: boolean
+  include_text: boolean
+  /** How long file links in the payload work; absent = no links. */
+  file_url_hours?: number
+  signing_secret: string
+  header_name?: string
+  header_value?: string
+  status: WebhookStatus
+  status_reason?: WebhookStatusReason
+  starts_at: string
+  failing_since?: string
+  last_delivered_at?: string
+  lease_id?: string
+  lease_until?: string
+  created: string
+  updated: string
+}
+
+/** One event queued for one webhook. Ids only, never content. */
+export interface AppWebhookDelivery {
+  id: string
+  webhook: string
+  event_type: string
+  event_key: string
+  source: string
+  message_id: string
+  occurred_at: string
+  status: 'pending' | 'delivered' | 'failed' | 'skipped'
+  attempts: number
+  next_attempt_at: string
+  last_status?: number
+  last_error?: string
+  delivered_at?: string
+  created: string
 }

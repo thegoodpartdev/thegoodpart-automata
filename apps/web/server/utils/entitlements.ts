@@ -30,7 +30,7 @@ import type { Db, OrgLimits } from './app-db'
  *   come back unchanged when the limits rise again.
  */
 
-export type LimitedResource = 'connection' | 'token' | 'member'
+export type LimitedResource = 'connection' | 'token' | 'member' | 'webhook'
 
 export interface OrgUsage {
   connections: number
@@ -38,6 +38,8 @@ export interface OrgUsage {
   tokens: number
   members: number
   pendingInvites: number
+  /** Outgoing webhooks, paused ones included: `webhookWithinPlan` counts them the same way. */
+  webhooks: number
 }
 
 /**
@@ -53,7 +55,7 @@ export async function newOrganizationLimits(db: Db): Promise<OrgLimits & { plan_
   // only obeys them (tool-calls.ts, historyLimited in instances.ts).
   const [defaults] = await db<(OrgLimits & { plan_label?: string, tool_calls_required?: boolean })[]>`
     SELECT max_connections, max_tokens, max_members, plan_label, tool_calls_required, recent_history_only,
-           max_tool_calls_per_week, free_tier
+           max_tool_calls_per_week, free_tier, max_storage_bytes, max_webhooks
     FROM app.entitlement_defaults WHERE id = 'new_organization'
   `
   if (!defaults) {
@@ -68,7 +70,13 @@ export async function newOrganizationLimits(db: Db): Promise<OrgLimits & { plan_
   return defaults
 }
 
-/** Whether any limit applies at all. False for every self-hosted organization. */
+/**
+ * Whether any limit applies at all. False for every self-hosted organization.
+ * `max_storage_bytes` is left out on purpose: Pro has one too (stored email
+ * text is disk), so counting it would read every Pro organization as limited.
+ * Reaching it drops old text rather than refusing anything (imap-body-store.ts).
+ * `max_webhooks` needs no arm of its own: only Free sets it, beside the limits below.
+ */
 export function hasLimits(limits: OrgLimits | undefined): boolean {
   return limits?.max_connections != null || limits?.max_tokens != null || limits?.max_members != null
     || limits?.max_tool_calls_per_week != null || limits?.recent_history_only === true
@@ -76,7 +84,7 @@ export function hasLimits(limits: OrgLimits | undefined): boolean {
 
 export async function loadOrgLimits(db: Db, orgId: string): Promise<OrgLimits | undefined> {
   const [row] = await db<OrgLimits[]>`
-    SELECT max_connections, max_tokens, max_members, max_tool_calls_per_week, recent_history_only
+    SELECT max_connections, max_tokens, max_members, max_tool_calls_per_week, recent_history_only, max_webhooks
     FROM app.organizations WHERE id = ${orgId}
   `
   return row
@@ -130,9 +138,11 @@ export async function orgUsage(db: Db, orgId: string): Promise<OrgUsage> {
       (SELECT count(*)::int FROM app.memberships WHERE org = ${orgId}) AS members,
       (SELECT count(*)::int FROM app.invitations
         WHERE org = ${orgId} AND NOT revoked AND accepted_at IS NULL
-          AND (expires_at IS NULL OR expires_at > now())) AS "pendingInvites"
+          AND (expires_at IS NULL OR expires_at > now())) AS "pendingInvites",
+      (SELECT count(*)::int FROM app.webhooks w JOIN app.instances i ON i.id = w.instance
+        WHERE i.org = ${orgId}) AS webhooks
   `
-  return row ?? { connections: 0, tokens: 0, members: 0, pendingInvites: 0 }
+  return row ?? { connections: 0, tokens: 0, members: 0, pendingInvites: 0, webhooks: 0 }
 }
 
 /** Whether an organization holds more than its limits allow. */
@@ -141,10 +151,26 @@ export function overLimit(limits: OrgLimits | undefined, usage: OrgUsage): boole
   return over(limits?.max_connections, usage.connections)
     || over(limits?.max_tokens, usage.tokens)
     || over(limits?.max_members, usage.members)
+    || over(limits?.max_webhooks, usage.webhooks)
 }
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`
+}
+
+function limitMessage(what: LimitedResource, limit: number): string {
+  switch (what) {
+    case 'connection':
+      return `Your plan includes ${plural(limit, 'connection', 'connections')}. Upgrade to add more.`
+    case 'token':
+      return `Your plan includes ${plural(limit, 'connector token', 'connector tokens')}. Revoke one, or upgrade for more.`
+    case 'member':
+      return `Your plan includes ${plural(limit, 'user', 'users')}. Upgrade to invite more people.`
+    case 'webhook':
+      return limit === 0
+        ? 'Your plan does not include webhooks. Upgrade to use them.'
+        : `Your plan includes ${plural(limit, 'webhook', 'webhooks')}. Upgrade to add more.`
+  }
 }
 
 /**
@@ -152,15 +178,10 @@ function plural(n: number, one: string, many: string): string {
  * offer the Billing page rather than show a bare error. Worded around the
  * number, not a plan name, since this file does not know plan names.
  */
-function limitError(what: LimitedResource, limit: number) {
-  const message = what === 'connection'
-    ? `Your plan includes ${plural(limit, 'connection', 'connections')}. Upgrade to add more.`
-    : what === 'token'
-      ? `Your plan includes ${plural(limit, 'connector token', 'connector tokens')}. Revoke one, or upgrade for more.`
-      : `Your plan includes ${plural(limit, 'user', 'users')}. Upgrade to invite more people.`
+export function limitError(what: LimitedResource, limit: number) {
   return createError({
     statusCode: 402,
-    statusMessage: message,
+    statusMessage: limitMessage(what, limit),
     data: { code: 'plan_limit', resource: what },
   })
 }
@@ -185,20 +206,24 @@ export async function assertCanAdd(
   options: { includePendingInvites?: boolean } = {},
 ): Promise<void> {
   const [limits] = await db<OrgLimits[]>`
-    SELECT max_connections, max_tokens, max_members
+    SELECT max_connections, max_tokens, max_members, max_webhooks
     FROM app.organizations WHERE id = ${orgId} FOR UPDATE
   `
-  const limit = what === 'connection'
-    ? limits?.max_connections
-    : what === 'token' ? limits?.max_tokens : limits?.max_members
+  const limit = {
+    connection: limits?.max_connections,
+    token: limits?.max_tokens,
+    member: limits?.max_members,
+    webhook: limits?.max_webhooks,
+  }[what]
   if (limit == null) return
 
   const usage = await orgUsage(db, orgId)
-  const used = what === 'connection'
-    ? usage.connections
-    : what === 'token'
-      ? usage.tokens
-      : usage.members + (options.includePendingInvites ? usage.pendingInvites : 0)
+  const used = {
+    connection: usage.connections,
+    token: usage.tokens,
+    member: usage.members + (options.includePendingInvites ? usage.pendingInvites : 0),
+    webhook: usage.webhooks,
+  }[what]
 
   if (used >= limit) throw limitError(what, limit)
 }

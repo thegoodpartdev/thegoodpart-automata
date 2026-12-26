@@ -13,18 +13,24 @@ export interface MediaInfo {
   fileName?: string
   /** Exact length of what is downloaded (a document's, or the photo size's), never an estimate; absent when unknown. */
   size?: number
+  /** Whole seconds of video or audio. */
+  duration?: number
+  /** Pixels, both or neither. */
+  width?: number
+  height?: number
 }
 
 export function mediaInfoOf(media: Api.TypeMessageMedia | undefined): MediaInfo | undefined {
   if (media instanceof Api.MessageMediaPhoto) {
     if (media.ttlSeconds || !(media.photo instanceof Api.Photo)) return undefined
-    const size = downloadablePhotoSize(media.photo)?.size
+    const chosen = downloadablePhotoSize(media.photo)
     // Only inline thumbnails: no file to fetch.
-    if (size === undefined) return undefined
+    if (!chosen) return undefined
     return {
       mediaType: 'photo',
       mimeType: 'image/jpeg',
-      size,
+      size: chosen.size,
+      ...dimensions(chosen.width, chosen.height),
     }
   }
 
@@ -33,7 +39,11 @@ export function mediaInfoOf(media: Api.TypeMessageMedia | undefined): MediaInfo 
     const document = media.document
     let mediaType: MediaInfo['mediaType'] = 'document'
     let fileName: string | undefined
+    let seconds: number | undefined
+    let pixels: ReturnType<typeof dimensions> = {}
     for (const attribute of document.attributes) {
+      if (attribute instanceof Api.DocumentAttributeAudio || attribute instanceof Api.DocumentAttributeVideo) seconds = attribute.duration
+      if (attribute instanceof Api.DocumentAttributeVideo || attribute instanceof Api.DocumentAttributeImageSize) pixels = dimensions(attribute.w, attribute.h)
       if (attribute instanceof Api.DocumentAttributeFilename) fileName = attribute.fileName
       else if (attribute instanceof Api.DocumentAttributeSticker) mediaType = 'sticker'
       else if (attribute instanceof Api.DocumentAttributeAudio && mediaType === 'document') mediaType = attribute.voice ? 'voice' : 'audio'
@@ -45,10 +55,36 @@ export function mediaInfoOf(media: Api.TypeMessageMedia | undefined): MediaInfo 
       mimeType: cleanMimeType(document.mimeType),
       ...(fileName && { fileName }),
       ...(Number.isSafeInteger(size) && size >= 0 && { size }),
+      // A video's is fractional. A clip under a second still has a length.
+      ...(seconds !== undefined && seconds > 0 && Number.isFinite(seconds) && { duration: Math.max(1, Math.round(seconds)) }),
+      ...pixels,
     }
   }
 
   return undefined
+}
+
+/** Zero means the sender's app did not say. */
+function dimensions(width: number, height: number): { width?: number, height?: number } {
+  return Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && height > 0 ? { width, height } : {}
+}
+
+/**
+ * `mediaInfoOf` as stored with the message (`messages.media_info`). The app
+ * reads these keys: add to them, never rename one.
+ *
+ * The file name is the sender's text. Postgres refuses a NUL or half a surrogate
+ * pair in jsonb, and one refused row fails its whole batch, so it is cleaned
+ * and clipped first.
+ */
+export function storedMediaInfo(media: Api.TypeMessageMedia | undefined): Record<string, string | number> | null {
+  const info = mediaInfoOf(media)
+  if (!info) return null
+  const { fileName, ...rest } = info
+  const name = fileName && Array.from((fileName as string & { toWellFormed(): string }).toWellFormed()
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '_').trim()).slice(0, 200).join('')
+  return { ...rest, ...(name && { fileName: name }) }
 }
 
 /**
@@ -63,14 +99,13 @@ export function mediaInfoOf(media: Api.TypeMessageMedia | undefined): MediaInfo 
  *
  * The size is treated as exact (a short or long stream fails with 502).
  */
-function downloadablePhotoSize(photo: Api.Photo): { type: string, size: number } | undefined {
-  let best: { type: string, size: number } | undefined
+function downloadablePhotoSize(photo: Api.Photo): { type: string, size: number, width: number, height: number } | undefined {
+  let best: { type: string, size: number, width: number, height: number } | undefined
   for (const entry of photo.sizes) {
-    let size: number | undefined
-    if (entry instanceof Api.PhotoSize) size = entry.size
-    else if (entry instanceof Api.PhotoSizeProgressive) size = entry.sizes[entry.sizes.length - 1]
+    if (!(entry instanceof Api.PhotoSize || entry instanceof Api.PhotoSizeProgressive)) continue
+    const size = entry instanceof Api.PhotoSize ? entry.size : entry.sizes[entry.sizes.length - 1]
     if (size === undefined || !Number.isSafeInteger(size) || size <= 0) continue
-    if (!best || size >= best.size) best = { type: entry.type, size }
+    if (!best || size >= best.size) best = { type: entry.type, size, width: entry.w, height: entry.h }
   }
   return best
 }

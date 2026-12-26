@@ -1,4 +1,5 @@
 import { Api, helpers } from 'teleproto'
+import { storedMediaInfo } from '../media.ts'
 
 /**
  * Telegram's TL objects to the bridge's rows. No I/O, so what a row *means* is
@@ -49,6 +50,8 @@ export interface MessageRow {
   edit_date: Date | null
   text: string | null
   media_type: string | null
+  /** The file the message carries (`storedMediaInfo`); null when there is none to download. */
+  media_info: Record<string, string | number> | null
   entities: Record<string, unknown>[] | null
   mentioned_user_ids: string[]
   reply_to_id: number | null
@@ -210,6 +213,7 @@ export function messageRow(message: unknown, meId: string | null): MessageRow | 
     edit_date: !isService && message.editDate ? new Date(message.editDate * 1000) : null,
     text: isService ? null : message.message || null,
     media_type: !isService && message.media ? mediaType(message.media) : null,
+    media_info: isService ? null : storedMediaInfo(message.media),
     entities: entityList(entities),
     mentioned_user_ids: mentionedUsers(entities),
     reply_to_id: reply?.replyToMsgId ?? null,
@@ -245,6 +249,7 @@ export function shortMessageRow(
     edit_date: null,
     text: update.message || null,
     media_type: null,
+    media_info: null,
     entities: entityList(entities),
     mentioned_user_ids: mentionedUsers(entities),
     reply_to_id: reply?.replyToMsgId ?? null,

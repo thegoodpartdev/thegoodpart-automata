@@ -2,6 +2,8 @@ import type { AppMcpToken, Db } from './app-db'
 import type { McpScope } from './mcp-scope'
 import type { ExpiryPreset, ScopeInput } from './scope-schema'
 import type { PublicTokenClient } from './mcp-clients'
+import { randomBytes } from 'node:crypto'
+import { hostOfClientKey, validCimdUrl } from './oauth-rules'
 
 /**
  * MCP token CRUD.
@@ -46,15 +48,39 @@ export interface PublicToken {
    */
   request?: { requestedAt?: string, status: 'pending' | 'approved' | 'declined', requestedExpiry?: ExpiryPreset }
   /**
-   * False for an approved request whose holder has not yet taken a secret
-   * ("Get token" = rotate). Nothing the holder was shown works before that.
+   * False while no secret was ever issued: an approved request, or a row
+   * created while OAuth is on. Its AI signing in collects it (and sets this);
+   * "Generate token" (rotate) issues one. Nothing anyone was shown works before.
    */
   secretIssued: boolean
+  /**
+   * Set when an OAuth client signed in for this token (#413): it has no secret
+   * anyone was shown, so it cannot be rotated or collected — its holder signs
+   * in again from the client instead. `host` is who asked, as the consent
+   * screen showed it; `verified` is false for a dynamically registered client,
+   * whose name and host are only what it said about itself.
+   */
+  oauthClient?: { name?: string, host: string, verified: boolean }
+}
+
+/** The OAuth client's name, read beside the token row where the list wants it. */
+export interface TokenClientFacts {
+  oauth_client_name?: string
 }
 
 /** A member's request that no manager has approved yet. Never authenticates. */
 export function isPendingRequest(token: Pick<AppMcpToken, 'requested_at' | 'approved_at'>): boolean {
   return Boolean(token.requested_at) && !token.approved_at
+}
+
+/**
+ * Not revoked, not expired, not a pending request: a token the consent screen
+ * may offer and the token endpoint may exchange or refresh.
+ */
+export function tokenIsLive(token: Pick<AppMcpToken, 'revoked' | 'expires_at' | 'requested_at' | 'approved_at'>): boolean {
+  if (token.revoked) return false
+  if (token.expires_at && new Date(token.expires_at).getTime() <= Date.now()) return false
+  return !isPendingRequest(token)
 }
 
 function requestView(token: AppMcpToken): PublicToken['request'] {
@@ -67,7 +93,18 @@ function requestView(token: AppMcpToken): PublicToken['request'] {
   }
 }
 
-export function toPublicToken(token: AppMcpToken, emails?: Map<string, string>): PublicToken {
+function oauthClientView(token: AppMcpToken & TokenClientFacts): PublicToken['oauthClient'] {
+  if (!token.oauth_client_id || !token.oauth_client_key) return undefined
+  return {
+    name: token.oauth_client_name || undefined,
+    host: hostOfClientKey(token.oauth_client_key),
+    // A metadata document's key is its URL (fetched over https = verified); a
+    // dynamic registration's is a bare redirect origin, never a document URL.
+    verified: validCimdUrl(token.oauth_client_key),
+  }
+}
+
+export function toPublicToken(token: AppMcpToken & TokenClientFacts, emails?: Map<string, string>): PublicToken {
   const expired = Boolean(token.expires_at) && new Date(token.expires_at!).getTime() <= Date.now()
   return {
     id: token.id,
@@ -82,6 +119,7 @@ export function toPublicToken(token: AppMcpToken, emails?: Map<string, string>):
     send_disclaimer: token.send_disclaimer || undefined,
     request: requestView(token),
     secretIssued: token.secret_issued !== false,
+    oauthClient: oauthClientView(token),
   }
 }
 
@@ -99,11 +137,13 @@ export async function listTokens(
 ): Promise<PublicToken[]> {
   const sql = await appDb()
 
-  const rows = await sql<AppMcpToken[]>`
-    SELECT * FROM app.mcp_tokens
-    WHERE instance = ${instanceId}
-      ${options.assignedTo ? sql`AND assigned_to = ${options.assignedTo}` : sql``}
-    ORDER BY created DESC
+  const rows = await sql<(AppMcpToken & TokenClientFacts)[]>`
+    SELECT t.*, c.client_name AS oauth_client_name
+    FROM app.mcp_tokens t
+    LEFT JOIN app.oauth_clients c ON c.id = t.oauth_client_id
+    WHERE t.instance = ${instanceId}
+      ${options.assignedTo ? sql`AND t.assigned_to = ${options.assignedTo}` : sql``}
+    ORDER BY t.created DESC
   `
   // By the ids this predicate already returned, so a member's list carries only
   // their own tokens' clients. A failed read leaves `clients` absent rather than
@@ -166,36 +206,77 @@ export interface CreateTokenInput {
   scope: McpScope
   /** Appended to every message the token sends. Null or absent = off. */
   sendDisclaimer?: string | null
+  /**
+   * False: the row is created with no secret anyone sees (`secret_issued`
+   * false, `token_hash` = `unseenTokenHash()`), like an approved request
+   * nobody has collected. Used while OAuth is on: the holder's AI signs in and
+   * the consent page collects this row, or the holder generates a token for
+   * it later (rotate). Default true: mint and return the plaintext.
+   */
+  issueSecret?: boolean
 }
 
-export async function createToken(input: CreateTokenInput, db?: Db): Promise<{ token: string, record: PublicToken }> {
-  const { token, hash } = mintMcpToken()
-  const sql = db ?? await appDb()
-  const [record] = await sql<AppMcpToken[]>`
-    INSERT INTO app.mcp_tokens ${sql({
+export async function createToken(input: CreateTokenInput, db?: Db): Promise<{ token: string | null, record: PublicToken }> {
+  const issueSecret = input.issueSecret !== false
+  const minted = issueSecret ? mintMcpToken() : null
+  const record = await insertToken(input, {
+    token_hash: minted?.hash ?? unseenTokenHash(),
+    secret_issued: issueSecret,
+  }, db ?? await appDb())
+  return { token: minted?.token ?? null, record: toPublicToken(record) }
+}
+
+/** A new OAuth grant: an approval on the consent screen, exchanged for its first tokens. */
+export interface CreateOAuthGrantInput extends Omit<CreateTokenInput, 'createdBy' | 'issueSecret'> {
+  clientId: string
+  /** `clientKeyFor()`: finds this grant again on the next sign-in from the same client. */
+  clientKey: string
+}
+
+/**
+ * Insert an OAuth grant (#413): an ordinary token row whose credentials are
+ * OAuth access and refresh tokens. `token_hash` is the hash of a value nobody
+ * is ever shown — the column is NOT NULL and unique, and a `wamcp_` secret
+ * must never match a grant (`resolveMcpAuth` refuses one anyway). Created by
+ * and issued to the member who approved it. Pass the exchange's transaction.
+ */
+export async function createOAuthGrant(input: CreateOAuthGrantInput, db: Db): Promise<AppMcpToken> {
+  return await insertToken({ ...input, createdBy: input.assignedTo }, {
+    token_hash: unseenTokenHash(),
+    secret_issued: true,
+    oauth_client_id: input.clientId,
+    oauth_client_key: input.clientKey,
+  }, db)
+}
+
+/** The one `mcp_tokens` INSERT: what every new token has in common, plus how its secret (or client) is set. */
+async function insertToken(
+  input: Omit<CreateTokenInput, 'issueSecret'>,
+  credential: { token_hash: string, secret_issued: boolean, oauth_client_id?: string, oauth_client_key?: string },
+  db: Db,
+): Promise<AppMcpToken> {
+  const [record] = await db<AppMcpToken[]>`
+    INSERT INTO app.mcp_tokens ${db({
       assigned_to: input.assignedTo,
       created_by: input.createdBy,
       instance: input.instanceId,
-      token_hash: hash,
       label: input.label.trim() || 'Untitled token',
       expires_at: expiryFromPreset(input.preset),
       revoked: false,
       send_disclaimer: input.sendDisclaimer ?? null,
+      ...credential,
       ...scopeFields(input.scope),
     })}
     RETURNING *
   `
-
-  return { token, record: toPublicToken(record!) }
+  return record!
 }
 
-/**
- * Change a token's scope without reissuing it.
- *
- * The connector already configured in Claude keeps working; only what it may
- * reach changes, from the next request onward. Scope is read fresh on every MCP
- * request, so there is nothing to invalidate.
- */
+/** The hash of a token value nobody is shown: for rows that must not be reachable by secret. */
+export function unseenTokenHash(): string {
+  return hashMcpToken(`unissued_${randomBytes(32).toString('base64url')}`)
+}
+
 /**
  * Issue a new secret for an existing token, leaving everything else alone.
  *
@@ -210,9 +291,22 @@ export async function createToken(input: CreateTokenInput, db?: Db): Promise<{ t
  * into a new secret that is already dead on arrival. `last_used_at` stays as
  * well: it is the row's audit trail, not the secret's.
  *
- * The plaintext is returned here and nowhere else, exactly as at creation.
+ * The plaintext is returned here and nowhere else, exactly as at creation —
+ * and only to the token's holder (`actorId` must be `assigned_to`).
  */
-export async function rotateToken(token: AppMcpToken): Promise<{ token: string, record: PublicToken }> {
+export async function rotateToken(token: AppMcpToken, actorId: string): Promise<{ token: string, record: PublicToken }> {
+  // Holder only. A new secret is the credential itself, so whoever rotates
+  // holds it: letting a manager rotate a colleague's token hands them a
+  // working secret issued to someone else — with OAuth on, the very first one,
+  // since new tokens are minted without one. A manager who wants a token to
+  // stop working revokes it.
+  if (token.assigned_to !== actorId) {
+    throw createError({
+      statusCode: 403,
+      statusMessage: 'Only the person this token is for can get a new secret for it. '
+        + 'To stop it working, revoke it instead.',
+    })
+  }
   if (isPendingRequest(token) && !token.revoked) {
     throw createError({
       statusCode: 422,
@@ -232,12 +326,29 @@ export async function rotateToken(token: AppMcpToken): Promise<{ token: string, 
         + 'Ask an admin for a new one instead.',
     })
   }
+  // A signed-in client's token has no secret to replace: a new one would
+  // quietly turn it back into a pasted token. Revoking it signs the client
+  // out; signing in again from the client starts a new session.
+  if (token.oauth_client_id) {
+    throw createError({
+      statusCode: 422,
+      statusMessage: 'This token belongs to an app that signed in with your account, so it has no secret to replace. '
+        + 'To end that app’s access, revoke it; to reconnect, sign in again from the app.',
+    })
+  }
 
   const { token: plaintext, hash } = mintMcpToken()
   const record = await updateRow<AppMcpToken>('mcp_tokens', token.id, { token_hash: hash, secret_issued: true })
   return { token: plaintext, record: toPublicToken(record) }
 }
 
+/**
+ * Change a token's scope without reissuing it.
+ *
+ * The connector already configured in Claude keeps working; only what it may
+ * reach changes, from the next request onward. Scope is read fresh on every MCP
+ * request, so there is nothing to invalidate.
+ */
 export async function updateTokenScope(
   token: AppMcpToken,
   scope: McpScope,
@@ -265,6 +376,13 @@ export async function updateTokenScope(
  */
 export async function revokeToken(token: AppMcpToken): Promise<void> {
   await updateRow('mcp_tokens', token.id, { revoked: true })
+  // An OAuth grant's access and refresh tokens die with it. `resolveMcpAuth`
+  // refuses them already (the row is revoked); deleting them means a refresh
+  // finds nothing either. `oauth:prune` catches any a failure here leaves.
+  if (token.oauth_client_id) {
+    const sql = await appDb()
+    await sql`DELETE FROM app.oauth_tokens WHERE token_id = ${token.id}`
+  }
 }
 
 /**
@@ -283,10 +401,16 @@ export async function revokeTokensFor(
   db?: Db,
 ): Promise<number> {
   const sql = db ?? await appDb()
-  const result = await sql`
+  const revoked = await sql<{ id: string }[]>`
     UPDATE app.mcp_tokens SET revoked = true, updated = now()
     WHERE assigned_to = ${userId} AND NOT revoked
       ${options.instanceId ? sql`AND instance = ${options.instanceId}` : sql``}
+    RETURNING id
   `
-  return result.count
+  // OAuth grants among them lose their access and refresh tokens too (see
+  // `revokeToken`).
+  if (revoked.length) {
+    await sql`DELETE FROM app.oauth_tokens WHERE token_id = ANY(${revoked.map(row => row.id)})`
+  }
+  return revoked.length
 }

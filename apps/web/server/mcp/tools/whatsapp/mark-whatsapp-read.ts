@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { chatJidSchema } from '~~/server/utils/chat-jid'
+import { chatJidSchema, messageIdSchema } from '~~/server/utils/chat-jid'
 
 /**
  * Write tool: send read receipts for received messages. The ids are looked up
@@ -21,12 +21,11 @@ export default defineKindTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
     jid: chatJidSchema.describe('Chat identifier from list-chats or read-messages, exactly as returned'),
-    messageIds: z.array(z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/, 'a WhatsApp message id')).min(1).max(50),
+    messageIds: z.array(messageIdSchema).min(1).max(50),
   },
   handler: async ({ jid, messageIds }) => {
     const keys = await storedMessageKeys(jid, messageIds, '[mark-read]')
     const readMessages = keys.filter(key => !key.fromMe)
-      .map(key => ({ id: key.id, remoteJid: key.remoteJid, fromMe: false, ...(key.participant && { participant: key.participant }) }))
     if (!readMessages.length) return { marked: 0, note: 'Every message given was sent by this account, so there was nothing to mark.' }
     await sendWhatsApp('/chat/markMessageAsRead', readMessages[0]!.remoteJid, { readMessages })
     return { marked: readMessages.length }

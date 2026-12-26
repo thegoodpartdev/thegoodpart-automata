@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { TriangleAlertIcon } from '@lucide/vue'
 
-const props = defineProps<{ token: string | null, kind: InstanceKind, instanceId: string, scope?: TokenScope, tools?: readonly McpToolInfo[] }>()
+/**
+ * The one moment a token's plaintext is on screen, with what it means. Opens
+ * over the connect steps (HowToConnectDialog) when a token is created or
+ * generated; those steps carry the same value once this closes.
+ */
+const props = defineProps<{ token: string | null, kind: InstanceKind }>()
 const emit = defineEmits<{ close: [] }>()
 
 const open = computed({
@@ -14,9 +19,9 @@ const open = computed({
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="max-h-[85vh] overflow-x-hidden overflow-y-auto sm:max-w-2xl">
+    <DialogContent class="overflow-x-hidden sm:max-w-lg">
       <DialogHeader>
-        <DialogTitle>Your connector token</DialogTitle>
+        <DialogTitle>Your token</DialogTitle>
         <DialogDescription class="font-semibold text-destructive">
           Copy it now. This will not be shown again.
         </DialogDescription>
@@ -43,11 +48,12 @@ const open = computed({
         </p>
       </div>
 
-      <p v-if="scope" class="text-sm">
-        <span class="text-muted-foreground">Scope:</span> {{ describeScope(scope, kind, tools) }}
-      </p>
+      <CopyableSnippet v-if="token" :value="token" aria-label="Copy token" />
 
-      <ConnectInstructions :kind="kind" :instance-id="instanceId" :token="token" />
+      <p class="text-sm text-muted-foreground">
+        The steps behind this window now include it. If you lose it, generate a new
+        one from How to — the old one then stops working.
+      </p>
 
       <DialogFooter>
         <Button @click="emit('close')">

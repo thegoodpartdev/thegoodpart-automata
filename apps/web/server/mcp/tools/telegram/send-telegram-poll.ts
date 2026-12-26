@@ -76,7 +76,7 @@ export default defineKindTool({
 
     try {
       const sent = await bridge.sendPoll(target, poll)
-      return sendDisclaimer ? { ...sent, disclaimerAppended: sendDisclaimer } : sent
+      return { ...sent, ...disclaimerField(sendDisclaimer) }
     }
     catch (error) {
       // An older bridge has no poll route: say so, rather than "Not found".
