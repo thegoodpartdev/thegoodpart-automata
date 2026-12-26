@@ -1,4 +1,6 @@
 import { z } from 'zod'
+// Explicit, not auto-imported: read at module top level (the TDZ rule).
+import { GROUP_JID } from '~~/server/utils/chat-jid'
 
 /**
  * Read tool: one group's members (for @mentions) and, on request, its live
@@ -34,7 +36,7 @@ export default defineKindTool({
     + 'to WhatsApp. Pass a group `jid` (ending in `@g.us`) exactly as list-chats returns it.',
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
-    jid: z.string().regex(/^[\d-]+@g\.us$/, 'a group jid ending in @g.us').describe('Group identifier from list-chats, exactly as returned'),
+    jid: z.string().regex(GROUP_JID, 'a group jid ending in @g.us').describe('Group identifier from list-chats, exactly as returned'),
     details: z.boolean().default(false).describe('Also read the description, owner and settings live from WhatsApp'),
   },
   handler: async ({ jid, details }) => {
@@ -68,11 +70,10 @@ export default defineKindTool({
     const participants = membership.members
       .filter(member => member.jid)
       .map((member) => {
-        const localPart = localPartOf(member.jid!)
         const name = member.name ?? member.identities.map(identity => names.get(identity)).find(Boolean)
         return {
           jid: member.jid!,
-          mention: `@${localPart.split(':')[0]}`,
+          mention: mentionTextOf(member.jid!),
           ...(name && { name }),
           ...(member.phoneJid && { phoneJid: member.phoneJid }),
           ...(member.admin && { admin: member.admin }),
@@ -101,14 +102,13 @@ export default defineKindTool({
       console.warn(`[group-info] connection ${instance.id}: live group details failed:`, (error as Error)?.message ?? error)
       return { ...result, detailsUnavailable: 'WhatsApp did not answer the live details query; the members and subject above are still current.' }
     }
-    const isoFrom = (seconds: unknown) => typeof seconds === 'number' ? new Date(seconds * 1000).toISOString() : undefined
     return {
       ...result,
       ...(typeof live.subject === 'string' && { subject: live.subject }),
       description: live.desc,
       owner: live.owner,
-      createdAt: isoFrom(live.creation),
-      subjectChangedAt: isoFrom(live.subjectTime),
+      createdAt: isoFromEpochSeconds(live.creation),
+      subjectChangedAt: isoFromEpochSeconds(live.subjectTime),
       onlyAdminsCanSend: live.announce,
       onlyAdminsCanEditSettings: live.restrict,
       isCommunity: live.isCommunity,

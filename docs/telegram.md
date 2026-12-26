@@ -255,8 +255,15 @@ keeps them, because the likeliest next step is linking the same account again.
 ## Downloading media
 
 `read-telegram-messages` reports `media` (`photo`, `document`, …) on a message
-that carries something. `download-telegram-media` fetches the file by `chatId`
-and message `id`, through the bridge's `GET /sessions/:id/media`.
+that carries something; `document` is Telegram's word for any file but a photo.
+When it is a file, the tool also reports `mediaType` (`video`, `voice`, …),
+`mimetype`, `fileName`, `fileSize`, `durationSeconds` (video and audio), `width`
+and `height`, as far as they are known and whatever the file's size. The bridge
+records these as messages sync, so messages synced by a bridge older than this
+release carry only `media`. Self-destructing media never has them.
+
+`download-telegram-media` fetches the file by `chatId` and message `id`, through
+the bridge's `GET /sessions/:id/media`.
 
 - **Opt-in per token**, like WhatsApp's `download-whatsapp-media`: never included in
   *Everything* or ticked by a preset; tick it in the *Files and media* group of
@@ -272,8 +279,8 @@ and message `id`, through the bridge's `GET /sessions/:id/media`.
   inline tool result is read into memory, capped at the inline limit, because
   MCP carries the file inside the result.
 - **Sizes.** Same as WhatsApp: up to `NUXT_MEDIA_INLINE_MAX_BYTES` (5 MiB) inline,
-  up to `NUXT_MEDIA_MAX_BYTES` (25 MiB) as a 10-minute signed `/mcp-media/` link
-  that only the same token can follow. The bridge also refuses anything over
+  up to `NUXT_MEDIA_MAX_BYTES` (25 MiB) as a 10-minute sealed `/mcp-media/` link
+  that works without a header, only while the token that minted it does. The bridge also refuses anything over
   50 MiB, checked from the size Telegram reports before downloading and again
   while downloading, gives each download a deadline, stops it when the app
   disconnects, and runs at most `TELEGRAM_MEDIA_DOWNLOADS` (default 4) at once,
@@ -341,23 +348,38 @@ Telegram API id and hash can be the same). Deploy both from the same release.
 Then list it on the app in `NUXT_TELEGRAM_EXTRA_BRIDGES`:
 
 ```
-NUXT_TELEGRAM_EXTRA_BRIDGES=[{"name":"tg2","url":"http://telegram-2:8095","adminKey":"…","databaseUrl":"postgresql://…","newSessions":true}]
+NUXT_TELEGRAM_EXTRA_BRIDGES=[{"name":"tg2","url":"http://telegram-2:8095","adminKey":"…","databaseUrl":"postgresql://…"}]
 ```
 
 - `name`: short id (`a-z`, `0-9`, `-`) for logs; `default` is `NUXT_TELEGRAM_URL`.
 - `url`, `adminKey`, `databaseUrl`: as `NUXT_TELEGRAM_URL`,
   `NUXT_TELEGRAM_ADMIN_KEY` and `NUXT_TELEGRAM_DATABASE_URL` are for the first.
-- `newSessions: true` on at most one entry sends **new** connections there;
-  without it they keep going to `NUXT_TELEGRAM_URL`. A connection stays on the
-  bridge it was created on.
+- `weight` (optional, 0 to 100, default 1): the bridge's share of new
+  connections. `NUXT_TELEGRAM_WEIGHT` is the same for `NUXT_TELEGRAM_URL`.
+
+Every bridge takes new connections, `NUXT_TELEGRAM_URL` included. Each one goes
+to the bridge holding the fewest connections ÷ weight, counted from the app's
+own database; a bridge that fails to create the session (down, refusing its key,
+or without Telegram credentials) is skipped for the next. A newly added bridge
+therefore takes every new connection until it has caught up with the others,
+and a bridge that loses connections over time wins them back. Weight 0 takes
+none (at least one bridge must take them). A connection stays on the bridge it
+was created on. The create page reports Telegram ready while any bridge taking
+new connections answers.
+
+`newSessions`, which once picked the bridges taking new connections, is ignored:
+a value that still sets it starts with a warning naming the entry.
 
 The app logs `[telegram] deployment bridges: …` at boot (hosts only). A
 malformed value refuses to start rather than dropping an entry: connections on
 a bridge the app no longer knows would be treated as someone else's bridge and
 stop working. For the same reason, **never remove an entry that connections
 still point at**, and don't change a bridge's address — each connection stores
-the URL it was created on. To stop using a bridge for new connections, drop its
-`newSessions`.
+the URL it was created on. To stop using a bridge for new connections, give it
+`"weight":0` (`NUXT_TELEGRAM_WEIGHT=0` for the first). The boot line marks such
+a bridge `[no new connections]` and any other weight than 1 `[weight N]`; each
+new connection logs which bridge it went to and the counts it was picked on,
+when there was a choice.
 
 ## Bring your own bridge
 

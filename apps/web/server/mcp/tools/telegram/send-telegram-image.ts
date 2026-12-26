@@ -54,6 +54,6 @@ export default defineKindTool({
 
     const image = await loadSendImage({ imageUrl, imageBase64, uploadId })
     const result = await sendTelegramFile(bridge, target, image, text)
-    return sendDisclaimer ? { ...result, disclaimerAppended: sendDisclaimer } : result
+    return { ...result, ...disclaimerField(sendDisclaimer) }
   },
 })

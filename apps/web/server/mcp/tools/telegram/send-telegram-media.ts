@@ -55,6 +55,6 @@ export default defineKindTool({
 
     const files = await loadSendItems(items)
     const outcome = await sendFilesInOrder(files, (file, index) => sendTelegramFile(bridge, target, file, index === 0 ? text : ''))
-    return filesSentResult(files, outcome, sent => sent, sendDisclaimer)
+    return filesSentResult(files, outcome, sendDisclaimer)
   },
 })

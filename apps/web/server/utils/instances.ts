@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { rememberBounded } from './lookup-cache'
 import { pairingRefusalOf } from './pairing-number'
 import type { PairingRefusal } from './pairing-number'
-import { LOGOUT_CODES, logoutReasonOf } from './whatsapp-logout'
+import { LOGOUT_CODES, logoutReasonOf, openIsFromBeforeLogout } from './whatsapp-logout'
 import type { LogoutReason } from './whatsapp-logout'
 import { durationWords } from '../emails/layout'
 import type { AppInstance } from './app-db'
@@ -101,7 +101,7 @@ export interface InstanceQr {
   base64?: string
   code?: string
   pairingCode?: string
-  /** WhatsApp refused the code request (evolution-api-reforged ≥ 3.6.1); see `pairingRefusalOf`. */
+  /** WhatsApp refused the code request (automata-whatsapp-server ≥ 3.6.1); see `pairingRefusalOf`. */
   pairingCodeError?: PairingRefusal
   count?: number
 }
@@ -201,13 +201,16 @@ export function generateInstanceName(): string {
  * after they are read — the same rule chat scope and the Postgres table
  * allowlist follow, and it is what keeps this from becoming an enumeration
  * surface: a member must not learn the size or the labels of the estate.
+ *
+ * `only` narrows it to one connection, inside the same predicate (the consent
+ * screen, when the connector URL names one).
  */
-export async function listInstancesForActor(actor: Actor): Promise<AppInstance[]> {
+export async function listInstancesForActor(actor: Actor, only?: string): Promise<AppInstance[]> {
   const sql = await appDb()
 
   if (actor.role === 'admin') {
     return await sql<AppInstance[]>`
-      SELECT * FROM app.instances WHERE org = ${actor.org.id} ORDER BY created
+      SELECT * FROM app.instances WHERE org = ${actor.org.id} ${only ? sql`AND id = ${only}` : sql``} ORDER BY created
     `
   }
 
@@ -217,7 +220,7 @@ export async function listInstancesForActor(actor: Actor): Promise<AppInstance[]
   return await sql<AppInstance[]>`
     SELECT i.* FROM app.instances i
     JOIN app.instance_assignments a ON a.instance = i.id AND a.user_id = ${actor.user.id}
-    WHERE i.org = ${actor.org.id}
+    WHERE i.org = ${actor.org.id} ${only ? sql`AND i.id = ${only}` : sql``}
     ORDER BY i.created
   `
 }
@@ -279,10 +282,21 @@ export async function provisionWhatsappInstance(
   // catches the case that matters: a URL that connects to the wrong database.
   if (server?.dbUrl) await probePgConnection(server.dbUrl, { requireTable: '"Message"' })
 
-  const creds = evolutionAdminCredentials(
-    server ? { base_url: server.baseUrl, admin_key: server.adminKey } : undefined,
-  )
-  if (!creds) {
+  // A user's own server is the only candidate. Otherwise every deployment
+  // server taking new connections (weight above 0), best first (`planNewConnection`).
+  const plan = server ? undefined : await planNewConnection('whatsapp', deploymentEvolutionServers())
+  const candidates: { creds: EvolutionCredentials, where: string }[] = []
+  if (server) {
+    const creds = evolutionAdminCredentials({ base_url: server.baseUrl, admin_key: server.adminKey })
+    if (creds) candidates.push({ creds, where: 'a user-supplied server' })
+  }
+  else {
+    for (const own of plan!.ranked) {
+      const creds = deploymentServerAdminCredentials(own)
+      if (creds) candidates.push({ creds, where: `the deployment server "${own.name}"` })
+    }
+  }
+  if (!candidates.length) {
     throw createError({
       statusCode: 422,
       statusMessage: 'No Evolution server is available. Set NUXT_EVOLUTION_URL and '
@@ -291,9 +305,86 @@ export async function provisionWhatsappInstance(
     })
   }
 
-  const admin = createEvolutionClient(creds)
   const name = generateInstanceName()
 
+  // The first server that creates the instance gets the connection. One of ours
+  // that cannot is logged and the next is tried, never one of weight 0. When
+  // none can, the first one's error is the answer: it is the server the plan
+  // wanted, and the only one there was before several. A create whose answer was
+  // lost (a timeout after Evolution made the instance) leaves that instance
+  // there, as a failed create always could.
+  let created: { creds: EvolutionCredentials, where: string, admin: EvolutionClient, apiKey: string, instanceId: string } | undefined
+  let firstError: unknown
+  for (const [index, { creds, where }] of candidates.entries()) {
+    const admin = createEvolutionClient(creds)
+    try {
+      created = { creds, where, admin, ...await createEvolutionInstance(admin, name, fullHistory) }
+      break
+    }
+    catch (error) {
+      if (index === 0) firstError = error
+      const next = candidates[index + 1]
+      if (next) console.error(`[instances] could not create an instance on ${where}: ${httpStatusOf(error) ?? (error as Error | undefined)?.message}; trying ${next.where}`)
+    }
+  }
+  if (!created) throw firstError
+
+  const { creds, admin, apiKey } = created
+
+  let record: AppInstance
+
+  try {
+    record = await insertRow<AppInstance>('instances', {
+      // The organization owns it; `created_by` grants management only alongside
+      // reach (`managesInstance`), never reach itself.
+      org: actor.org.id,
+      created_by: actor.user.id,
+      kind: 'whatsapp',
+      name,
+      instance_id: created.instanceId,
+      api_key: apiKey,
+      // The URL actually used, never runtimeConfig — otherwise a BYO instance
+      // would be recorded as living on our server and every later call would go
+      // to the wrong one.
+      base_url: creds.baseUrl,
+      // Stored only for a server the user supplied. A connection on the
+      // deployment default keeps following that default, including if it moves.
+      admin_key: server ? server.adminKey : '',
+      // Same: only ever set for a user's own server. A connection on one of our
+      // servers reads that server's configured database and must not carry an
+      // override.
+      evolution_db_url: server?.dbUrl ?? '',
+      label: label?.trim() || 'WhatsApp account',
+    })
+  } catch (error) {
+    await admin(`/instance/delete/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {})
+    throw error
+  }
+
+  if (plan?.why) console.log(`[instances] new connection ${record.id} on ${created.where} (connections: ${plan.why})`)
+
+  // Deliberately non-fatal, and deliberately outside the compensating-delete
+  // block rather than inside it. A connection that exists in both systems is a
+  // working connection; tearing down a real Evolution instance over a missing
+  // alert subscription would be the wrong trade. The hourly sweep re-asserts it.
+  await registerConnectionWebhook(record).catch((error) => {
+    console.error(`[instances] could not register the webhook for ${record.id} (${record.name}):`, error)
+  })
+
+  return record
+}
+
+/**
+ * Create an instance named `name` on one Evolution server and return its token.
+ *
+ * An instance created without a token is deleted again before throwing, so a
+ * failed attempt leaves nothing on that server for the next server to be tried.
+ */
+async function createEvolutionInstance(
+  admin: EvolutionClient,
+  name: string,
+  fullHistory: boolean,
+): Promise<{ apiKey: string, instanceId: string }> {
   const created = await admin<{ instance?: { instanceId?: string }, hash?: string | { apikey?: string } }>(
     '/instance/create',
     {
@@ -332,52 +423,16 @@ export async function provisionWhatsappInstance(
       statusMessage: 'Evolution API did not return an instance token',
     })
   }
-
-  let record: AppInstance
-
-  try {
-    record = await insertRow<AppInstance>('instances', {
-      // The organization owns it; `created_by` grants management only alongside
-      // reach (`managesInstance`), never reach itself.
-      org: actor.org.id,
-      created_by: actor.user.id,
-      kind: 'whatsapp',
-      name,
-      instance_id: created?.instance?.instanceId ?? '',
-      api_key: apiKey,
-      // The URL actually used, never runtimeConfig — otherwise a BYO instance
-      // would be recorded as living on our server and every later call would go
-      // to the wrong one.
-      base_url: creds.baseUrl,
-      // Stored only for a server the user supplied. A connection on the
-      // deployment default keeps following that default, including if it moves.
-      admin_key: server ? server.adminKey : '',
-      // Same: only ever set for a user's own server. A default-server connection
-      // reads through NUXT_EVOLUTION_DATABASE_URL and must not carry an override.
-      evolution_db_url: server?.dbUrl ?? '',
-      label: label?.trim() || 'WhatsApp account',
-    })
-  } catch (error) {
-    await admin(`/instance/delete/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {})
-    throw error
-  }
-
-  // Deliberately non-fatal, and deliberately outside the compensating-delete
-  // block rather than inside it. A connection that exists in both systems is a
-  // working connection; tearing down a real Evolution instance over a missing
-  // alert subscription would be the wrong trade. The hourly sweep re-asserts it.
-  await registerConnectionWebhook(record).catch((error) => {
-    console.error(`[instances] could not register the webhook for ${record.id} (${record.name}):`, error)
-  })
-
-  return record
+  return { apiKey, instanceId: created?.instance?.instanceId ?? '' }
 }
 
 let webhookUrlWarned = false
 
 /**
- * Subscribe this connection's Evolution instance to `CONNECTION_UPDATE`, and to
- * `GROUPS_UPDATE` where the server accepts it.
+ * Subscribe this connection's Evolution instance to `CONNECTION_UPDATE`, to
+ * `GROUPS_UPDATE` where the server accepts it, and to `MESSAGES_UPSERT` while it
+ * has an active outgoing webhook (webhook-detect.ts). Without one, every message
+ * the account receives would be posted here for nothing.
  *
  * Per-instance rather than global, for two separate reasons:
  *
@@ -393,9 +448,9 @@ let webhookUrlWarned = false
  *
  * **`GROUPS_UPDATE` with a fallback.** Evolution emits `groups.update` (a group
  * renamed) under that name, but its `/webhook/set` validator lists only
- * `GROUP_UPDATE`, which nothing emits — stock 2.3.7 and the fork up to 3.6.5
+ * `GROUP_UPDATE`, which nothing emits — stock 2.3.7 and the fork up to 3.6.6
  * answer 400 to `GROUPS_UPDATE`, so no per-instance webhook can receive renames
- * there. A 400 is retried with `CONNECTION_UPDATE` alone, so an older server
+ * there; the fork accepts it from 3.6.7. A 400 is retried without it, so an older server
  * keeps its disconnect alerts and group names fall back to the paced
  * refresh. The retry costs one request an hour per such connection.
  *
@@ -440,20 +495,18 @@ export async function registerConnectionWebhook(instance: AppInstance): Promise<
         // One URL for every event, not one path per event.
         byEvents: false,
         base64: false,
-        // `MESSAGES_UPSERT` would deliver every message this account receives
-        // to an endpoint that has no use for them; `GROUPS_UPDATE` is rare (a
-        // group's subject or settings changed) and only queues a lookup.
         events,
       },
     },
   })
 
+  const events = ['CONNECTION_UPDATE', ...(await hasActiveWebhook(instance.id) ? ['MESSAGES_UPSERT'] : [])]
   try {
-    await register(['CONNECTION_UPDATE', 'GROUPS_UPDATE'])
+    await register([...events, 'GROUPS_UPDATE'])
   }
   catch (error) {
     if (httpStatusOf(error) !== 400) throw error
-    await register(['CONNECTION_UPDATE'])
+    await register(events)
   }
 }
 
@@ -715,7 +768,7 @@ export async function getImapHealth(instance: AppInstance): Promise<ConnectionHe
  * dropped session from an account with no session at all. A fresh instance and
  * a logout both leave the column `close`, and a QR on screen leaves it
  * `connecting`; on stock 2.3.7 only a retried close leaves it `open` with
- * nothing live behind it. The fork (evolution-api-reforged) writes `connecting`
+ * nothing live behind it. The fork (automata-whatsapp-server) writes `connecting`
  * for a retried close instead, and records why — `isSessionLost` reads both.
  *
  * **Where the row and the counts come from — and why not `fetchInstances`.**
@@ -822,7 +875,8 @@ async function storePaired(instance: AppInstance): Promise<void> {
  *
  * **Only on live `open`, never on `ownerJid`.** Evolution keeps `ownerJid`
  * through a logout, so it says nothing about whether the account came back;
- * the in-memory state is what says a socket is linked now.
+ * the in-memory state is what says a socket is linked now. Callers first rule
+ * out an `open` left over from the logout itself (`openIsFromBeforeLogout`).
  *
  * Conditional on the value this row was read with, so a read that started
  * before a newer logout cannot clear that logout's stamp (written to the
@@ -1157,8 +1211,9 @@ const DISCONNECTION_RECORD_SKEW_MS = 5_000
  *
  * **Why the column is not enough on the fork.** Stock 2.3.7 leaves the column
  * `open` while it retries a close, and `sessionLost` was built on exactly that
- * disagreement. The fork (evolution-api-reforged, formerly ju-li/evolution-api-v2 #6, #10, #51) writes
- * `connecting` with `disconnectionAt` and `disconnectionReasonCode` on every
+ * disagreement. The fork (automata-whatsapp-server, formerly
+ * evolution-api-reforged, before that ju-li/evolution-api-v2 #6, #10, #51)
+ * writes `connecting` with `disconnectionAt` and `disconnectionReasonCode` on every
  * close it retries, backs off to every 5 min and never gives up — so a dropped
  * session reads column `connecting`, live `connecting`, the same as a QR
  * waiting to be scanned. Only the recorded reason tells them apart.
@@ -1283,7 +1338,10 @@ async function readStatus(
     viaSql && (options.counts || instance.socket_dead_seen_at) ? cachedLastInbound(instance) : undefined,
   ])
 
-  const live = liveRead?.state
+  // Our own logout, which Evolution accepted but has not acted on yet: the
+  // account is on its way to a QR code, neither linked nor stuck nor lost.
+  const signingOut = liveRead?.state === 'open' && openIsFromBeforeLogout(instance.logged_out_at, rowWrittenAt)
+  const live = signingOut ? 'connecting' : liveRead?.state
   let row: EvolutionInstanceRecord | undefined = record
   let stats = sqlCounts?.stats
   // No SQL counts at all (no message database, counts not asked for) or a
@@ -1329,7 +1387,7 @@ async function readStatus(
     lastInboundAt: lastInbound?.at,
   })
   if (socket.spent && instance.socket_dead_seen_at) forgetSocketEvidence(instance.id, instance.socket_dead_seen_at)
-  const sessionLost = isSessionLost(row, live, retryableClose)
+  const sessionLost = !signingOut && isSessionLost(row, live, retryableClose)
   const logoutReason = viaSql && !fromApi
     ? await closedByWhatsapp(instance, { row, live, reasonCode })
     : undefined
@@ -1337,7 +1395,8 @@ async function readStatus(
   // Evolution's own report, when the server has one (#306). Compared with the
   // app's signals on every read; it decides only in `use` mode
   // (`evolutionHealthMode`), and never `sessionLost` — see `healthSignals`.
-  const health = liveRead?.health
+  // Not while signing out: the report describes the socket being closed.
+  const health = signingOut ? undefined : liveRead?.health
   const signals = health && healthSignals(health)
   if (health && signals) {
     noteHealthComparison(instance.id, { flapping, stalled: socket.stalled && !flapping, sessionLost }, health, signals)
@@ -1963,7 +2022,9 @@ function noteHealthCapability(
   if (healthCapabilityLogged.get(key) === outcome) return
   rememberBounded(healthCapabilityLogged, key, outcome, MAX_COUNTS_ENTRIES)
 
-  const server = onDeploymentServer(instance) ? 'the deployment\'s Evolution' : `the Evolution server of connection ${instance.id}`
+  const server = onDeploymentServer(instance)
+    ? evolutionServiceLabel(deploymentEvolutionServers(), deploymentServerOf(instance))
+    : `the Evolution server of connection ${instance.id}`
   if (health) {
     console.info(`[evolution-health] reading ${server}'s health report (version ${health.version}); `
       + `${evolutionHealthMode() === 'use' ? 'it decides' : 'comparing only, the app\'s signals decide'}`)
@@ -1972,7 +2033,7 @@ function noteHealthCapability(
     console.warn(`[evolution-health] ${server} answered a health report this build cannot read; the app's own signals decide`)
   }
   else {
-    console.info(`[evolution-health] ${server} reports no health (older than evolution-api-reforged 3.3.0); the app's own signals decide`)
+    console.info(`[evolution-health] ${server} reports no health (older than automata-whatsapp-server 3.3.0); the app's own signals decide`)
   }
 }
 
@@ -2131,7 +2192,9 @@ async function releaseConnectHold(instance: AppInstance): Promise<void> {
  * what it does depends on Evolution's in-memory state:
  *
  *   open        answers a state object. We do not call it: the state read
- *               already said so. Recorded as paired.
+ *               already said so. Recorded as paired — unless it is left over
+ *               from our own logout (`openIsFromBeforeLogout`), which answers
+ *               `connecting` with no QR until Evolution closes it.
  *   connecting  returns the cached QR and does nothing else — safe, and the
  *               only way to get the QR, so it is called.
  *   close       builds a new socket. Called only through `claimConnect`: at the
@@ -2156,6 +2219,14 @@ export async function getInstanceQr(
   const before = await liveConnectionState(evolution, instance)
   if (before === 'unknown') return { state: before }
   if (before === 'open') {
+    // Still the session we logged out: the page keeps waiting for a code. No
+    // hold is taken, so the `close` that follows gets its connect at once.
+    if (
+      instance.logged_out_at && canReadMessages(instance)
+      && openIsFromBeforeLogout(instance.logged_out_at, await sqlRowWrittenAt(instance))
+    ) {
+      return { state: 'connecting' }
+    }
     await extendConnectHold(instance)
     // The pairing page's poll is the first thing to see a scan land.
     notePaired(instance)
@@ -2211,9 +2282,10 @@ const PAIRING_CODE_LOGOUT_WAIT_MS = 15_000
  *
  * **Evolution takes the number only when it builds a socket.** `GET
  * /instance/connect?number=` in `close` builds one in pairing-code mode, and
- * from then on Evolution asks WhatsApp for a code at every QR rotation (the
- * code changes with it) and hands it out with the QR object, so the ordinary
- * poll (`getInstanceQr`) carries it from here. In `connecting` the same call
+ * from then on Evolution asks WhatsApp for a code — once per socket on the fork
+ * from 3.6.7, at every QR rotation (the code changes with it) before that and on
+ * stock — and hands it out with the QR object, so the ordinary poll
+ * (`getInstanceQr`) carries it from here. In `connecting` the same call
  * returns the cached QR and ignores the number — so a socket already pairing by
  * QR is logged out first. That logout is safe only on a socket that is not
  * linked: a session that dropped (`sessionLost`) and is retrying sits in

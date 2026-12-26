@@ -3,13 +3,23 @@ import { ImapFlow } from 'imapflow'
 import type { ImapFlowError, MessageStructureObject } from 'imapflow'
 import type { AppInstance } from './app-db'
 import { htmlToText } from './html-text'
+import {
+  bodyProbeEncodingRank,
+  bodyProbeWord,
+  bodySearchVerdict,
+  judgeBodyProbe,
+  newBodyProbeForms,
+} from './imap-body-search'
+import type { BodyProbeOutcome, BodyProbeSearch, BodySearchJudgement } from './imap-body-search'
+import { decodeCharset, decodeTransferEncoding } from './imap-body-store'
 
 /**
  * Everything that speaks IMAP to a user's mail server: opening a connection,
  * proving credentials, the three things fetched live — a message body, an
- * attachment, a server-side body search — and the one write, appending a
- * draft. The sync (imap-sync.ts) opens its own connections through `openImap`
- * too, so the host guard and TLS rules live once.
+ * attachment, a server-side body search — the probe of whether that search
+ * works, and the one write, appending a draft. The sync (imap-sync.ts) opens
+ * its own connections through `openImap` too, so the host guard and TLS rules
+ * live once.
  *
  * Rules easy to undo:
  *
@@ -152,7 +162,9 @@ export async function openImap(
     ...(!isIP(target.host) && { servername: target.host }),
     tls: { rejectUnauthorized: true, ...(!isIP(target.host) && { servername: target.host }) },
     auth: { user: target.user, pass: target.password },
-    clientInfo: { name: 'Automata MCP' },
+    // `os` blank, not left out: imapflow otherwise sends this machine's
+    // platform and kernel release to a mail server a tenant chose.
+    clientInfo: { name: 'Automata MCP', os: '' },
     logger: false,
     // Nothing here waits for push; an IDLE left running would hold the
     // mailbox lock the next request needs.
@@ -247,6 +259,11 @@ export async function probeImapConnection(target: ImapTarget): Promise<{ folders
   }
 }
 
+/** What imapflow calls a reply past one of its limits, and `boundedUidSearch` one past its own. */
+const TOO_LARGE_CODES = new Set([
+  'LineTooLarge', 'LiteralTooLarge', 'ResponseTooLarge', 'TooManyTokens', 'TooManyResponses', 'BodyStructureTooLarge',
+])
+
 export interface DescribedImapError {
   /** Short and stable: what `mail_sync_state.last_error_code` stores. */
   code: string
@@ -273,7 +290,7 @@ export function describeImapError(cause: unknown): DescribedImapError {
         ? 'timeout'
         : error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN'
           ? 'dns'
-          : error.code === 'LineTooLarge' || error.code === 'LiteralTooLarge' || error.code === 'ResponseTooLarge'
+          : TOO_LARGE_CODES.has(error.code ?? '')
             ? 'too_large'
             : error.code ?? 'connection failed'
   return { code, auth: code === 'auth', message: imapErrorMessage(code) }
@@ -323,6 +340,9 @@ export function imapErrorMessage(code: string): string {
       return 'The mail server\'s address is not one this deployment may connect to.'
     case 'too_large':
       return 'The mail server sent a reply larger than this connector accepts, and the connection was closed.'
+    case 'encryption_key_missing':
+      return 'Mail sync is off: this deployment has no encryption key (NUXT_ENCRYPTION_MASTER_KEY), and synced '
+        + 'mail is only ever stored encrypted. Ask whoever runs it to set one; syncing starts on its own once it is.'
     default:
       return `Could not reach the mail server (${code}).`
   }
@@ -442,7 +462,18 @@ async function inFolder<T>(
   const lock = await client.getMailboxLock(path, { readOnly: true, acquireTimeout: 20_000 })
   try {
     const mailbox = client.mailbox
-    if (uidvalidity !== undefined && mailbox && String(mailbox.uidValidity) !== uidvalidity) {
+    const current = uidValidityOf(mailbox)
+    if (uidvalidity !== undefined && mailbox && current === undefined) {
+      // #432: nothing to check the stored id against, so it may name any
+      // message. Refused rather than guessed; not 410, the id may be fine.
+      throw createError({
+        statusCode: 502,
+        message: `The mail server did not report the folder "${path}"'s UIDVALIDITY, so this email id cannot be `
+          + 'checked against it. Try again later.',
+        data: { code: 'no_uidvalidity' },
+      })
+    }
+    if (uidvalidity !== undefined && mailbox && current !== uidvalidity) {
       throw createError({
         statusCode: 410,
         message: `The mail server renumbered the folder "${path}" since it was synced, so this email id no longer `
@@ -565,16 +596,104 @@ export async function fetchMessageBody(instance: AppInstance, ref: StoredMessage
   const source = ref.textPart ? 'text' : 'html'
 
   return await withFolder(instance, ref.folderPath, ref.uidvalidity, 'fetch the message body', async (client) => {
-    const download = await client.download(ref.uid, part, { uid: true, maxBytes: BODY_MAX_BYTES })
-    if (!download.content) {
+    const body = await downloadTextPart(client, ref.uid, part, source, BODY_MAX_BYTES)
+    if (!body) {
       throw createError({ statusCode: 410, message: 'This message is no longer on the mail server.' })
     }
-    const { buffer, cut } = await collect(download.content, BODY_MAX_BYTES)
-    const raw = buffer.toString('utf8')
-    // Synchronous on the shared event loop: html-text.ts keeps it linear.
-    const text = source === 'html' ? htmlToText(raw) : raw
-    return { text: text.replace(/\0/g, '').replace(/\r\n/g, '\n'), source, cutAtSource: cut }
+    return { text: body.text, source, cutAtSource: body.cut }
   })
+}
+
+/**
+ * One body part as text, on a client already inside the message's folder:
+ * `client.download` is BODY.PEEK (never marks the message read) and decodes
+ * the transfer encoding and charset; HTML is converted. Undefined when the
+ * server no longer has the message. Shared by `read-email` and the sync's
+ * email text storage (imap-sync.ts), so both read a message the same way.
+ */
+export async function downloadTextPart(
+  client: ImapFlow,
+  uid: string | number,
+  part: string,
+  source: 'text' | 'html',
+  maxBytes: number,
+): Promise<{ text: string, cut: boolean } | undefined> {
+  const download = await client.download(String(uid), part, { uid: true, maxBytes })
+  if (!download.content) return undefined
+  const { buffer, cut } = await collect(download.content, maxBytes)
+  return { text: partText(buffer.toString('utf8'), source), cut }
+}
+
+/** A decoded part as plain text. Synchronous on the shared event loop: html-text.ts keeps it linear. */
+function partText(raw: string, source: 'text' | 'html'): string {
+  const text = source === 'html' ? htmlToText(raw) : raw
+  return text.replace(/\0/g, '').replace(/\r\n/g, '\n')
+}
+
+/** One message's text part to fetch, for `downloadTextParts`. */
+export interface TextPartRequest {
+  uid: number
+  part: string
+  source: 'text' | 'html'
+}
+
+/**
+ * Many messages' text parts in a handful of round trips, on a client already
+ * inside their folder — what the sync's email text storage uses (#331).
+ * `downloadTextPart` costs one or two round trips per message (imapflow's
+ * `download` asks for BODYSTRUCTURE first, then the part), which against a
+ * slow server made storing a mailbox take more than an hour.
+ *
+ * One FETCH of every message's BODYSTRUCTURE, for each part's transfer
+ * encoding and charset; then one FETCH per section name of the parts
+ * themselves, each `BODY.PEEK[…]<0.maxBytes>` — never marks a message read,
+ * and at most `maxBytes` of each crosses the wire from a server that honours
+ * partial fetches (a server that sends more is cut to it here; `openImap`'s
+ * literal cap bounds what it may send at all). The bytes are decoded the way
+ * imapflow's download decodes them (imap-body-store.ts), HTML converted.
+ * A non-multipart message's part `1` is fetched as `TEXT`, as imapflow does.
+ *
+ * Answers by UID; a message missing from the answer was not handed over
+ * (expunged since, or a part the server would not send) and is the caller's
+ * to retry one at a time. Nothing is done on the connection while a FETCH is
+ * still streaming — the decoding is synchronous.
+ */
+export async function downloadTextParts(
+  client: ImapFlow,
+  requests: TextPartRequest[],
+  maxBytes: number,
+): Promise<Map<number, { text: string }>> {
+  const out = new Map<number, { text: string }>()
+  if (!requests.length) return out
+  const byUid = new Map(requests.map(request => [request.uid, request]))
+
+  const meta = new Map<number, { section: string, encoding?: string, charset?: string }>()
+  for await (const message of client.fetch(requests.map(r => r.uid), { uid: true, bodyStructure: true }, { uid: true })) {
+    const request = byUid.get(message.uid)
+    const node = request && partNode(message.bodyStructure, request.part)
+    if (!request || !node) continue
+    const single = !message.bodyStructure?.childNodes?.length
+    meta.set(message.uid, {
+      section: single && request.part === '1' ? 'text' : request.part.toLowerCase(),
+      encoding: node.encoding,
+      charset: node.parameters?.charset,
+    })
+  }
+
+  const bySection = new Map<string, number[]>()
+  for (const [uid, { section }] of meta) bySection.set(section, [...(bySection.get(section) ?? []), uid])
+  for (const [section, uids] of bySection) {
+    const query = { uid: true, bodyParts: [{ key: section, start: 0, maxLength: maxBytes }] }
+    for await (const message of client.fetch(uids, query, { uid: true })) {
+      const request = byUid.get(message.uid)
+      const part = meta.get(message.uid)
+      const raw = message.bodyParts?.get(section)
+      if (!request || !part || !raw) continue
+      const decoded = decodeCharset(decodeTransferEncoding(raw.subarray(0, maxBytes), part.encoding), part.charset)
+      out.set(message.uid, { text: partText(decoded, request.source) })
+    }
+  }
+  return out
 }
 
 export interface FetchedAttachment {
@@ -695,7 +814,7 @@ export interface BodySearchResult {
   /** Matching UIDs per folder, only for folders that answered. */
   matches: Array<{ path: string, uids: number[] }>
   searched: string[]
-  /** Folders not searched: over the folder cap, out of time, or failed. */
+  /** Folders not searched: over the folder or match cap, out of time, or failed. */
   skipped: string[]
   /** The server's Gmail search syntax was used rather than IMAP `BODY`. */
   gmail: boolean
@@ -710,11 +829,16 @@ export interface BodySearchResult {
  * the model rather than papered over. Bounded by folder count and wall clock,
  * and every folder not searched is named in `skipped`, since "no match" from a
  * search that did not run reads as "no such email".
+ *
+ * `form` is what the sync's probe found to work: `text` sends `TEXT` (body and
+ * headers) for a server whose `BODY` finds nothing. Gmail is told by its
+ * capability, whatever was stored.
  */
 export async function searchMessageBodies(
   instance: AppInstance,
   folders: BodySearchFolder[],
   text: string,
+  form: 'body' | 'text' = 'body',
 ): Promise<BodySearchResult> {
   let client = await imapFor(instance)
   if (!client.usable) {
@@ -724,9 +848,11 @@ export async function searchMessageBodies(
   const gmail = client.capabilities.has('X-GM-EXT-1')
   const deadline = Date.now() + SEARCH_BUDGET_MS
   const result: BodySearchResult = { matches: [], searched: [], skipped: [], gmail }
+  /** UIDs in `matches`. Each folder's answer is capped; this caps their sum. */
+  let held = 0
 
   for (const [index, folder] of folders.entries()) {
-    if (index >= SEARCH_MAX_FOLDERS || Date.now() > deadline) {
+    if (index >= SEARCH_MAX_FOLDERS || held >= SEARCH_MAX_UIDS || Date.now() > deadline) {
       result.skipped.push(folder.path)
       continue
     }
@@ -734,14 +860,19 @@ export async function searchMessageBodies(
     try {
       lock = await client.getMailboxLock(folder.path, { readOnly: true, acquireTimeout: 10_000 })
       const mailbox = client.mailbox
-      if (folder.uidvalidity !== undefined && mailbox && String(mailbox.uidValidity) !== folder.uidvalidity) {
-        // Renumbered since the sync: its UIDs would join to the wrong rows.
+      if (folder.uidvalidity !== undefined && mailbox && uidValidityOf(mailbox) !== folder.uidvalidity) {
+        // Renumbered since the sync, or no UIDVALIDITY to tell (#432): its
+        // UIDs could join to the wrong rows.
         result.skipped.push(folder.path)
         continue
       }
-      const uids = await client.search(gmail ? { gmraw: text } : { body: text }, { uid: true })
+      // Throws where `client.search` answered `false`, so a folder whose
+      // search failed is named in `skipped` rather than read as "no match".
+      const query = gmail ? { gmraw: text } : form === 'text' ? { text } : { body: text }
+      const uids = await boundedUidSearch(client, query)
+      held += uids.length
       result.searched.push(folder.path)
-      if (uids && uids.length) result.matches.push({ path: folder.path, uids })
+      if (uids.length) result.matches.push({ path: folder.path, uids })
     }
     catch (cause) {
       console.error(`[imap] body search in a folder failed for connection ${instance.id} (${describeImapError(cause).code})`)
@@ -752,4 +883,197 @@ export async function searchMessageBodies(
     }
   }
   return result
+}
+
+// ── does the server search text at all ────────────────────────────────────
+
+/** A synced message a probe may download and search for. */
+export interface BodyProbeCandidate {
+  folderPath: string
+  uidvalidity: string
+  uid: number
+  textPart: string
+  /** Subject, sender and recipients. A probe word never comes from these. */
+  headers: string[]
+}
+
+export interface BodyProbeReport extends BodySearchJudgement {
+  /** One entry per message judged. Never the words searched for. */
+  outcomes: BodyProbeOutcome[]
+}
+
+/** Messages judged per probe: enough for a majority, few enough to be cheap. */
+const PROBE_MESSAGES = 3
+const PROBE_BUDGET_MS = 20_000
+/** What a probe downloads of one text part; it picks a word from the first few KB. */
+const PROBE_BODY_BYTES = 64 * 1024
+/** Numbers a probe's search may answer: it asks about one UID, so one is the honest answer. */
+const PROBE_SEARCH_MAX_UIDS = 16
+
+/**
+ * Find out whether this server's SEARCH finds a word that is in a message's
+ * text, and with which key (imap-body-search.ts has the rules). Runs on the
+ * sync's own connection, inside its run — never on a tool's path.
+ *
+ * Every candidate must be from one folder, opened read-only; text parts are
+ * downloaded with BODY.PEEK like `read-email`, held for the length of one
+ * probe, never stored. Gmail is `supported` without asking: `X-GM-RAW` is its
+ * own search engine. Throws when the connection drops; the caller records that
+ * as undecided.
+ */
+export async function probeBodySearch(client: ImapFlow, candidates: BodyProbeCandidate[]): Promise<BodyProbeReport> {
+  if (client.capabilities.has('X-GM-EXT-1')) return { verdict: 'supported', form: 'gmail', outcomes: [] }
+  const folderPath = candidates[0]?.folderPath
+  if (!folderPath) return { verdict: 'unknown', outcomes: [] }
+
+  const deadline = Date.now() + PROBE_BUDGET_MS
+  const lock = await client.getMailboxLock(folderPath, { readOnly: true, acquireTimeout: 30_000 })
+  try {
+    const mailbox = client.mailbox
+    const uidvalidity = uidValidityOf(mailbox)
+    const current = uidvalidity === undefined ? [] : candidates.filter(c => c.folderPath === folderPath && c.uidvalidity === uidvalidity)
+    if (!current.length) return { verdict: 'unknown', outcomes: [] }
+
+    // Plain transfer encodings first (see bodyProbeEncodingRank). A UID the
+    // server no longer returns was expunged and is dropped here.
+    const rank = new Map<number, number>()
+    const byUid = new Map(current.map(c => [c.uid, c]))
+    for await (const message of client.fetch(current.map(c => c.uid), { uid: true, bodyStructure: true }, { uid: true })) {
+      const candidate = byUid.get(message.uid)
+      if (candidate) rank.set(message.uid, bodyProbeEncodingRank(partEncoding(message.bodyStructure, candidate.textPart)))
+    }
+    const ordered = current
+      .filter(c => rank.has(c.uid))
+      .sort((a, b) => rank.get(a.uid)! - rank.get(b.uid)!)
+
+    // Asked of this one UID, through boundedUidSearch like every search (an
+    // answer of more than a few numbers closes the connection). A refused
+    // search throws: on a live connection that is the server saying no to
+    // this key; on a dead one (incl. closed for its answer), the run is over.
+    const search: BodyProbeSearch = async (uid, form, word) => {
+      const query = form === 'text' ? { text: word } : { body: word }
+      try {
+        const uids = await boundedUidSearch(client, query, { low: uid, high: uid }, PROBE_SEARCH_MAX_UIDS)
+        return uids.includes(uid)
+      }
+      catch (cause) {
+        if (!client.usable) throw cause
+        return undefined
+      }
+    }
+
+    const forms = newBodyProbeForms()
+    const outcomes: BodyProbeOutcome[] = []
+    for (const candidate of ordered) {
+      if (outcomes.length >= PROBE_MESSAGES || Date.now() > deadline) break
+      let text: string
+      try {
+        const download = await client.download(String(candidate.uid), candidate.textPart, { uid: true, maxBytes: PROBE_BODY_BYTES })
+        if (!download.content) continue
+        text = (await collect(download.content, PROBE_BODY_BYTES)).buffer.toString('utf8')
+      }
+      catch (cause) {
+        // One message the server will not hand over (expunged since the
+        // sync) says nothing about search; a dropped connection ends it.
+        if (!client.usable) throw cause
+        continue
+      }
+      const word = bodyProbeWord(text, candidate.headers)
+      if (!word) continue
+      outcomes.push(await judgeBodyProbe(search, candidate.uid, word, forms))
+    }
+    return { ...bodySearchVerdict(outcomes), outcomes }
+  }
+  finally {
+    lock.release()
+  }
+}
+
+/** Newest INBOX messages a test looks through for ones with a text part. */
+const TEST_PROBE_SCAN = 20
+/** A test runs while someone waits on the setup screen: cut off past this. */
+const TEST_PROBE_DEADLINE_MS = 45_000
+
+/**
+ * Whether the server searches message text, asked before anything is synced:
+ * the "Test connection" step right after a mailbox is added
+ * (`testMailBodySearch` in imap-sync.ts). The probe is `probeBodySearch`'s,
+ * rules and all; only the candidates differ — the newest INBOX messages read
+ * live (envelope and BODYSTRUCTURE), not synced rows, so the answer comes in
+ * seconds rather than after the first sync has worked through INBOX.
+ *
+ * On a connection of its own, closed after, and cut off at
+ * `TEST_PROBE_DEADLINE_MS` however the server answers. Throws when the server
+ * can't be reached or drops the connection; the caller says so.
+ */
+export async function probeBodySearchNow(target: ImapTarget): Promise<BodyProbeReport> {
+  const abort = new AbortController()
+  let client: ImapFlow | undefined
+  let cutOff = false
+  const watchdog = setTimeout(() => {
+    cutOff = true
+    abort.abort()
+    client?.close()
+  }, TEST_PROBE_DEADLINE_MS)
+  try {
+    client = await openImap(target, undefined, { signal: abort.signal })
+    if (client.capabilities.has('X-GM-EXT-1')) return { verdict: 'supported', form: 'gmail', outcomes: [] }
+
+    const candidates: BodyProbeCandidate[] = []
+    const lock = await client.getMailboxLock('INBOX', { readOnly: true, acquireTimeout: 30_000 })
+    try {
+      const uidvalidity = uidValidityOf(client.mailbox)
+      const exists = client.mailbox ? client.mailbox.exists : 0
+      if (uidvalidity === undefined || !exists) return { verdict: 'unknown', outcomes: [] }
+      const range = `${Math.max(1, exists - TEST_PROBE_SCAN + 1)}:*`
+      for await (const message of client.fetch(range, { uid: true, envelope: true, bodyStructure: true })) {
+        const textPart = messagePartsOf(message.bodyStructure).textPart
+        if (!textPart) continue
+        const envelope = message.envelope
+        const people = [...(envelope?.from ?? []), ...(envelope?.to ?? []), ...(envelope?.cc ?? [])]
+        candidates.push({
+          folderPath: 'INBOX',
+          uidvalidity,
+          uid: message.uid,
+          textPart,
+          headers: [envelope?.subject ?? '', ...people.flatMap(a => [a.name ?? '', a.address ?? ''])],
+        })
+      }
+    }
+    finally {
+      lock.release()
+    }
+    // Newest first, as the sync's candidates are.
+    candidates.reverse()
+    return await probeBodySearch(client, candidates)
+  }
+  catch (cause) {
+    if (cutOff) throw openTimedOut(target)
+    throw cause
+  }
+  finally {
+    clearTimeout(watchdog)
+    if (client) await closeImap(client)
+  }
+}
+
+/** The leaf numbered `part`, as `messagePartsOf` numbers parts. */
+function partNode(structure: MessageStructureObject | undefined, part: string): MessageStructureObject | undefined {
+  if (!structure) return undefined
+  const visit = (node: MessageStructureObject, root: boolean): MessageStructureObject | undefined => {
+    if (node.childNodes?.length) {
+      for (const child of node.childNodes) {
+        const found = visit(child, false)
+        if (found) return found
+      }
+      return undefined
+    }
+    return (node.part ?? (root ? '1' : undefined)) === part ? node : undefined
+  }
+  return visit(structure, true)
+}
+
+/** The transfer encoding of `part`, as `messagePartsOf` numbers parts. */
+function partEncoding(structure: MessageStructureObject | undefined, part: string): string | undefined {
+  return partNode(structure, part)?.encoding || undefined
 }

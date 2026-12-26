@@ -45,7 +45,7 @@ interface MessageRow {
   text?: string
   timestamp?: string
   fromMe: boolean
-  /** Content that exists and cannot be rendered: an encrypted edit, a photo, a file. */
+  /** Why there is no text: deleted, an encrypted edit, a photo, a file. */
   note?: string
 }
 
@@ -59,6 +59,7 @@ interface WhatsappMessage {
   type?: string
   text?: string
   unreadable?: string
+  deleted?: true
 }
 
 interface TelegramMessageRow {
@@ -148,6 +149,7 @@ const table = useTablePage<MessageRow, SortKey>({
 
 /** Content that is there and cannot be shown, named rather than left blank. */
 function unreadableLabel(message: WhatsappMessage): string | undefined {
+  if (message.deleted) return 'deleted'
   if (message.unreadable === 'encrypted-edit') return 'encrypted edit'
   if (message.unreadable) return 'encrypted'
   return message.type

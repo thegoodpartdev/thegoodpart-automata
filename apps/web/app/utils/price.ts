@@ -1,4 +1,4 @@
-import type { SessionPromo } from '~/composables/useSession'
+import type { PromoDiscount } from '#shared/promo'
 
 /** `$19`, `$9.50`: cents only when there are any. */
 export function formatUsd(dollars: number): string {
@@ -12,7 +12,7 @@ export function formatUsd(dollars: number): string {
  * `undefined` when the discount can't be worded honestly against a dollar
  * price (another currency, nothing off, or more off than the price).
  */
-export function discountedPrice(baseUsd: number, discount: NonNullable<SessionPromo['discount']>): { price: string, term?: string } | undefined {
+export function discountedPrice(baseUsd: number, discount: PromoDiscount): { price: string, term?: string } | undefined {
   let price: number | undefined
   if (discount.percentOff) price = baseUsd * (1 - discount.percentOff / 100)
   else if (discount.amountOff && discount.currency?.toLowerCase() === 'usd') price = baseUsd - discount.amountOff / 100

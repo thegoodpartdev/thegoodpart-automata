@@ -58,17 +58,29 @@ export default defineKindTool({
     + 'missing. It is not a phone number and not something to send to. Reaction messages are left out unless '
     + '`includeReactions` is set. @-mentions in the text are shown as names '
     + 'where the account knows them, and left as raw numeric ids where it does '
-    + 'not — an id is not a name to guess at. An edited message arrives as its '
-    + 'own record carrying the new text, with `editOf` naming the message it '
-    + 'replaces; that earlier record is still in the history with the text it '
-    + 'had before, so read the pair as one message that changed rather than as '
-    + 'two. A photo sent in HD is stored by WhatsApp as a pair — the ordinary copy and an HD companion — and only the HD copy is returned, so the same image never reads twice. One person can be stored under two ids — a `@lid` and their phone '
+    + 'not — an id is not a name to guess at. A message edited while the account '
+    + 'is connected is replaced in place: `text` is the new wording, `timestamp` '
+    + 'is when it was edited, the earlier wording is gone and nothing marks it as '
+    + 'edited. An edit that came with imported history is instead its own record, '
+    + 'with `editOf` naming the message it replaces; that earlier record still has '
+    + 'its old text, so read the pair as one message that changed rather than as '
+    + 'two. Messages deleted for everyone are left out and counted in '
+    + '`deletedExcluded`, over the whole range and not in `totalMatching`; '
+    + '`includeDeleted` returns them as placeholders with no text. One person can be stored under two ids — a `@lid` and their phone '
     + 'number; when this connector has linked them, reading either id returns '
     + 'both halves, merged into one timeline, and `jids` lists what was read. '
     + '`linkedOutOfScope` means part of this person\'s conversation is under an '
     + 'id this token may not read; `linkUnknown` means another part may exist '
     + 'that this connector cannot link. Say so rather than presenting the page '
-    + 'as the whole conversation. WhatsApp\'s own control records — deletions, disappearing-message '
+    + 'as the whole conversation. A message carrying a file is marked `hasMedia`, with '
+    + '`mediaType`, and what the sender\'s device reported about the file: `mimetype`, '
+    + '`fileName`, `fileSize` (bytes), `durationSeconds`, `width` and `height` (pixels), '
+    + 'whatever its size, including files too large to download. WhatsApp sends a '
+    + 'photo or video chosen as HD twice, as two messages: a compressed copy, then an HD copy '
+    + 'that can arrive minutes later. The HD copy carries `hd: true` and `versionOf`, the id of the '
+    + 'first copy; the first copy carries `hdVersion`, the id of the HD one, once it has arrived. '
+    + 'Treat the pair as one photo or video, not two. A file without `hd` is not necessarily low '
+    + 'quality: compare `width` and `height`. WhatsApp\'s own control records — delete notices, disappearing-message '
     + 'timer changes, key exchanges — carry nothing to read and are left out, '
     + 'counted by `protocolMessagesExcluded` when any were, and still included '
     + 'in `totalMatching`. An edit that WhatsApp encrypted for the chat\'s '
@@ -79,7 +91,8 @@ export default defineKindTool({
     + 'this connector offers it. To check for new messages later, keep the `cursor` '
     + 'of the first page and pass it back as `after`: that returns only messages newer '
     + 'than it, oldest first, with a fresh `cursor` (the same one when nothing is new); '
-    + 'while `hasMore` is true, call again with the new `cursor`.',
+    + 'while `hasMore` is true, call again with the new `cursor`. A message '
+    + 'edited since then comes back too, under the same `id` with its new text.',
   annotations: {
     readOnlyHint: true,
     destructiveHint: false,
@@ -100,8 +113,9 @@ export default defineKindTool({
       + 'conversation. Off by default for that reason; turn it on when who '
       + 'reacted is the question.',
     ),
+    includeDeleted: z.boolean().default(false).describe('Include messages deleted for everyone, as placeholders marked `deleted` with no text. Off by default.'),
   },
-  handler: async ({ jid, limit, page, since, until, after, includeReactions }) => {
+  handler: async ({ jid, limit, page, since, until, after, includeReactions, includeDeleted }) => {
     const { instance, scope } = useMcpAuth()
 
     const cursorIn = cursorFromRequest(after, 'whatsapp', jid, { page, since, until })
@@ -130,35 +144,18 @@ export default defineKindTool({
     // `includeReactions` is passed alongside `range` rather than folded into it:
     // `range` is echoed back to the caller as `window`, and it should describe
     // the time bounds and nothing else.
-    const [{ messages: listed, hasMore, newest, total, protocolMessagesExcluded }, partialHistory, replaced] = await Promise.all([
+    const [{ messages, hasMore, newest, total, protocolMessagesExcluded, deletedExcluded }, partialHistory] = await Promise.all([
       listMessages(instance, chat.jids, {
         limit,
         page,
         ...range,
         includeReactions,
-        ...(cursorIn && { after: { ts: cursorIn.ts, id: cursorIn.id } }),
+        includeDeleted,
+        after: cursorIn,
       }),
       // A forward read reports no history flag: skip the lookup.
       cursorIn ? undefined : recentHistoryOnly(instance),
-      // The replaced copies are named window-wide, in parallel with the page:
-      // the HD child is the newer half of the pair, so it can sit on this page
-      // while the copy it replaces sits on the next, and no per-page view of
-      // either half alone would find the pair. A cursor read walks the same
-      // window, so it gets the same treatment.
-      hdReplacedMessageIds(instance, { jids: chat.jids, ...range }),
     ])
-
-    // Evolution stores both halves of an HD dual upload, and a page returning
-    // them reads the same photo twice, so the ordinary copy the HD child names
-    // goes. Unlike the protocol records this is not a gap to report: the
-    // duplicate is the noise, and the history reads as intended without it.
-    const messages = replaced.size === 0
-      ? listed
-      : listed.filter(message => message.id === undefined || !replaced.has(message.id))
-    // Paging walks Evolution's rows, so the ordinal of the last message on this
-    // page still counts what was removed from it — same reason the protocol
-    // records are added to the note below.
-    const duplicatesDropped = listed.length - messages.length
 
     if (cursorIn) {
       const cursor = cursorAfter(cursorIn, newest)
@@ -170,6 +167,7 @@ export default defineKindTool({
         hasMore,
         cursor,
         ...(protocolMessagesExcluded > 0 && { protocolMessagesExcluded }),
+        ...(deletedExcluded && { deletedExcluded }),
         ...(!includeReactions && { reactionsExcluded: true }),
         note: afterNote(hasMore, messages.length),
         messages,
@@ -192,7 +190,7 @@ export default defineKindTool({
     // what it always said when nothing was dropped.
     const notes = [
       hasMore
-        ? incompleteNote({ page, limit, count: messages.length, excluded: protocolMessagesExcluded + duplicatesDropped, range })
+        ? incompleteNote({ page, limit, count: messages.length, excluded: protocolMessagesExcluded, range })
         : undefined,
       protocolMessagesExcluded > 0 ? droppedNote(protocolMessagesExcluded) : undefined,
       identity.note,
@@ -227,6 +225,8 @@ export default defineKindTool({
       // taken over the whole range, while this describes one page — patching it
       // here would produce a confidently wrong number across pages.
       ...(protocolMessagesExcluded > 0 && { protocolMessagesExcluded }),
+      // Counted over the whole range, and already out of `totalMatching`.
+      ...(deletedExcluded && { deletedExcluded }),
       // On every page, not just the last: a caller reading a `since` window
       // needs to know before it pages that the window may predate the import.
       // Omitted when false or unknown, so its presence always means a gap.
@@ -330,10 +330,9 @@ function droppedNote(count: number): string {
     ? '1 WhatsApp control record was'
     : `${count} WhatsApp control records were`
 
-  return `${records} left out of this page — deletions, disappearing-message timer changes, key `
+  return `${records} left out of this page — delete notices, disappearing-message timer changes, key `
     + 'exchanges and similar bookkeeping, which carry no readable content. Nothing readable was '
-    + 'dropped: an edited message is returned as its new text, with editOf naming the message it '
-    + 'replaces. totalMatching still counts these records, so it can exceed the messages you receive.'
+    + 'dropped: an edited message is returned with its new text. totalMatching still counts these records, so it can exceed the messages you receive.'
 }
 
 /**

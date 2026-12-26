@@ -25,43 +25,90 @@
    **Email:** enter the IMAP server and an app password. It is proved by logging
    in before anything is saved, and headers start syncing at once (see
    [Email (IMAP) connections](imap.md)).
-4. On the connection's dashboard, press **New token** and answer one screen
-   at a time: a name and expiry (30 days, 90 days — the default — 1 year, or
-   never), what it may do, which chats, folders or tables it reaches, the send
-   disclaimer (when it can send), then a review of all of it.
-5. Add it to your AI assistant. The dialog shown when a token is created, and
-   the **How to connect** dialog, have a pill per assistant: **Claude** (Claude.ai
-   and Desktop: Settings → Customize → Connectors → Add → Add custom connector,
-   the connection's `/mcp/<connection id>` URL, No sign-in, and an
-   `Authorization: Bearer <token>` request header, or the token URL where
-   Request headers isn't offered yet), **Grok Bot** and **Meta Muse** (asked in
-   a chat; the token goes into their secure key prompt, sent as
-   `Authorization: Bearer`), **OpenAI Dots** (a ChatGPT plugin: Settings →
-   Plugins → Browse Directory → Add → Add Custom MCP Server, the token URL, No
-   authentication), **Claude Code** (`claude mcp add --transport http <name>
-   <app-url>/mcp/<connection id> --header "Authorization: Bearer <token>"`),
-   **Grok Build / Cursor** (`grok mcp add` with the same arguments, or an
-   `mcpServers` entry in `~/.cursor/mcp.json`, which Grok Build reads too) and
-   **Other** (`Authorization: Bearer` header first, then the token URL, the MCP
-   Inspector). The browser remembers the last pill picked, so the next token
-   opens on it.
-   The header URL carries the connection id because Claude refuses to add a
-   second connector with a URL it already has — with one shared `/mcp`, only one
-   Automata connection fit in a Claude account. The token must be bound to the
-   connection the URL names, else 401. Plain `/mcp` still works for connectors
-   set up before; the token alone decides the connection there.
-   The header is the recommended form: the token URL (`/mcp/<token>`) ends up
-   in the assistant's settings, history and logs, so it is the fallback for
-   assistants that cannot send a header — ChatGPT, and Claude.ai organizations
-   that don't have the **Request headers** section yet (it is a beta). In a
-   Claude Team or Enterprise organization, the header's token is shared by
-   every member, so all of them act as the member the token was issued to.
-   **Cursor** (hosted server only): install the Automata plugin from
+4. On the connection's dashboard, under **Connect your AI**, press **Connect an
+   AI** and answer one screen at a time: a name and expiry (30 days, 90 days —
+   the default — 1 year, or never), what it may do, which chats, folders or
+   tables it reaches, the send disclaimer (when it can send), then a review of
+   all of it. Members on a connection they don't manage press **Ask to connect
+   an AI** instead (see [Organizations and roles](#organizations-and-roles)).
+5. **Connect your AI** (titled **Which AI do you use?** while sign-in is
+   off). Pick your AI, and the dialog shows that AI's steps only (**How to**
+   on the row opens them again). Most AI apps **sign in** with
+   OAuth: you add the connection's URL, `https://<app>/mcp/<connection id>`, as
+   a custom connector, a page on Automata opens, and you press **Allow access**.
+   Nothing is copied; the AI holds a one-hour access token it refreshes by
+   itself, and the row reads **Not connected yet** until it does.
+   - **Claude** (Claude.ai and Desktop): your profile (bottom left) → Settings →
+     Plugins → Find and add more plugins → Add → Add custom connector, the URL
+     as the Server URL, a name on the next step.
+   - **ChatGPT** and **OpenAI Dots**: your profile (bottom left) → Settings →
+     Plugins → Browse Directory → Add → Add Custom MCP Server, the URL, OAuth.
+   - **Grok** (grok.com): your profile → Connect Apps → Add a custom connector
+     at the bottom of the list, the URL, Headers left empty, Add MCP.
+   - **Claude Code**: `claude mcp add --transport http <name> <app-url>/mcp/<connection id>`,
+     then `/mcp` → Authenticate.
+   - **Codex**: `codex mcp add <name> --url <app-url>/mcp/<connection id>`
+     opens the sign-in itself (`codex mcp login <name>` if it doesn't). The
+     Codex app, CLI and IDE extension share `~/.codex/config.toml`.
+   - **Cursor / Grok Build**: `{ "mcpServers": { "<name>": { "url": "<app-url>/mcp/<connection id>" } } }`
+     in `~/.cursor/mcp.json`, then Settings → MCP → Connect.
+
+   **Or let your AI do it.** While sign-in is on, the question screen leads
+   with one line to paste into your AI, and the per-app steps sit below it for
+   when that doesn't work:
+
+   ```text
+   Fetch and follow the instructions at https://<app>/agent-setup/prompt.md?connection=<connection id>&kind=<kind>&name=automata-<type>-<connection name> to connect me to Automata.
+   ```
+
+   An agent that can change its own settings (Claude Code, Codex, Cursor)
+   shows you the command it is about to run (its own `mcp add`, or an entry in
+   its MCP config file), runs it, and you approve access in the browser as
+   above. A chat app (Claude, ChatGPT, Grok) can't add a connector itself, so
+   it tells you where to click, with the URL filled in. The page holds no
+   token and has the agent install nothing else.
+
+   Without `?connection=…` it adds `https://<app>/mcp` and the consent page
+   asks which connection to use. That makes the bare URL the one to put on a
+   website or in a README. It adds only the first connection: an agent that
+   already has Automata sends you to the connection's own line. The page
+   exists only while sign-in is on (see
+   [OAuth sign-in](self-hosting.md#oauth-sign-in)), and answers 404 otherwise.
+
+   **Each connection is its own server in your AI**, named after its type
+   (`wa`, `tg`, `mail`, `pg`) and its name: "Sales Chats" on WhatsApp is
+   `automata-wa-sales-chats` in Claude Code, Codex and Cursor, and "Automata –
+   Sales Chats" in Claude and ChatGPT. A word the type already says is left
+   out ("Sales WhatsApp" is `automata-wa-sales`), and the name is cut at a
+   word to stay within 29
+   characters, since apps name each tool `mcp__<server>__<tool>` and refuse
+   tool names over 64. A name with no letters or digits to use becomes
+   `automata-<type>-<six characters of the id>`. Connecting a second
+   connection adds a second server beside the first; neither the steps nor the
+   agent replace one.
+
+   The consent page names the app by its web address (apps that register
+   themselves on the spot read **Unverified**) and is never skipped. A manager
+   approves new access with a scope; anyone may let the app take over a row of
+   their own, which is what happens after **Connect an AI**.
+
+   **Not working? Try using a token instead** opens token steps for the same
+   AI. **Grok Bot**, **Meta Muse** and **Grok CLI** use them always (Grok Bot
+   and Muse are asked in a chat and take the token in their secure key prompt).
+   Each token field holds a **Generate token** button until a token exists; the
+   token is shown once, in a popup, and fills the steps. Send it as
+   `Authorization: Bearer <token>` to `/mcp/<connection id>`; only clients that
+   take nothing but a URL should use the token URL (`/mcp/<token>`), which ends
+   up in their settings, history and logs. Generating again replaces the
+   token, after asking. A row an app signed in to has no token to generate.
+   The connector URL carries the connection id because Claude refuses to add a
+   second connector with a URL it already has. A token or sign-in must belong to
+   the connection the URL names, else 401. Plain `/mcp` still works for token
+   connectors set up before; the token alone decides the connection there.
+   **Cursor** (hosted server only, token): install the Automata plugin from
    [cursor.directory](https://cursor.directory), or add this repository's
    `mcp.json` entry to your own. It sends the token from the `AUTOMATA_TOKEN`
-   environment variable, so set that where Cursor starts — a Cursor opened from
-   the dock or start menu may not see variables exported in your shell profile —
-   and restart Cursor.
+   environment variable, so set that where Cursor starts, and restart Cursor.
 
 **One connection per connector.** A token is bound to the connection it was
 created on, so no tool takes a connection argument, and Claude cannot address the
@@ -82,14 +129,16 @@ invitation, and an account belongs to exactly one organization.
   would — pairs and deletes it, shares it with colleagues (**Who can use this**),
   and mints or edits tokens on it for them — for as long as they keep access to
   it; an admin can take it away from them. On connections someone else created,
-  a member sees only their own tokens, and may revoke a token or rotate its
-  secret but never widen its scope. To get a token there, a member presses
-  **Request token** and proposes a name, expiry and scope. Whoever manages the
+  a member sees only their own rows, and may disconnect one or generate a new
+  token for it but never widen its scope. To connect an AI there, a member
+  presses **Ask to connect an AI** and proposes a name, expiry and scope. Whoever manages the
   connection is emailed (its creator, or every admin if the creator no longer
   manages it; needs SMTP). They see the request on the token list, can change
   anything, and then **Approve** or **Decline** it. Approving reveals nothing: the
-  member collects the secret afterwards with **Get token** on the same row. A
-  pending request never authenticates. Reconnecting, re-pairing and deleting are
+  member then connects their AI from **How to**, by signing in (the consent page
+  offers the approved row) or with **Generate token**. Signing in before the
+  approval files the request from the consent page itself, and the member
+  connects again once it is approved. A pending request never authenticates. Reconnecting, re-pairing and deleting are
   management, so a member is told what is wrong and who can fix it.
 - Every connection counts against the organization's limits, whoever created it.
 
@@ -133,7 +182,7 @@ comes back.
 | `send-whatsapp-media` | WhatsApp | **write** | Send 1–5 files in order to the same recipients as `send-text-message`, with an optional caption (and `mentions`) under the first. Each file is a `fileUrl` (a public link Automata downloads — never handed to Evolution), `fileBase64`, or an `uploadId` from `create-upload-link`. Photos: JPEG/PNG ≤ 5 MB; documents: PDF, Word, Excel, PowerPoint, plain text/CSV/Markdown ≤ 16 MB; 32 MB per call. The type is read from the file's bytes, never its name or `content-type`. If a later file fails, the result lists what was sent (`partial`) |
 | `forward-whatsapp-message` | WhatsApp | **write** | Forward a stored message by its `sourceJid` and `messageId` to `targetJid`, media included (≤ 16 MB); both chats must be in the token's scope |
 | `send-whatsapp-image` | WhatsApp | **write**, replaced | One JPEG or PNG (≤ 5 MB) with an optional caption, from `imageUrl`, `imageBase64` or `uploadId`. Kept so tokens naming it keep working; offered only to a token that already has it — use `send-whatsapp-media` |
-| `download-whatsapp-media` | WhatsApp | read, **opt-in** | The file a message carries — photo, video, voice note, audio, document, sticker — by `jid` and message `id` from `read-messages` (which marks such messages `hasMedia`, with `mediaType`, `mimetype`, `fileName`, `fileSize`). Up to 5 MiB inline (images as images, other files embedded), up to 25 MiB as a 10-minute download link that only the same token can follow; never included in "All actions", ticked separately |
+| `download-whatsapp-media` | WhatsApp | read, **opt-in** | The file a message carries — photo, video, voice note, audio, document, sticker — by `jid` and message `id` from `read-messages` (which marks such messages `hasMedia`, with `mediaType`, `mimetype`, `fileName`, `fileSize`, `durationSeconds`, `width`, `height`). Up to 5 MiB inline (images as images, other files embedded), up to 25 MiB as a 10-minute download link (no header needed; dies if the token is revoked or rotated); never included in "All actions", ticked separately |
 | `get-whatsapp-group-info` | WhatsApp | read | A group's subject, description, owner, creation date, whether only admins can send or edit settings, and every member with their admin role and name where the account knows it; live from WhatsApp, so the account must be `open` |
 | `get-whatsapp-profile-picture` | WhatsApp | read | A person's or group's current profile picture as an image, or `found: false` when privacy settings hide it; fetched only from WhatsApp's own CDN |
 | `send-whatsapp-reaction` | WhatsApp | **write** | React to a message by `jid` and message `id` from `read-messages` with one emoji, or remove the reaction with an empty string; the message is looked up inside the token's chats only |
@@ -149,11 +198,11 @@ comes back.
 | `send-telegram-image` | Telegram | **write**, replaced | One JPEG or PNG (≤ 5 MB) as a photo; kept so tokens naming it keep working, offered only to a token that already has it — use `send-telegram-media` |
 | `send-telegram-poll` | Telegram | **write** | Send a native poll (question ≤ 300 chars, 2–12 options ≤ 100 chars), addressed like `send-telegram-message`; `type: "quiz"` with `correctOptionIndex` reveals the correct answer after voting and can carry an `explanation` (≤ 200 chars). Needs a bridge from this release or later |
 | `create-upload-link` | WhatsApp, Telegram | **write** | A one-time link (15 minutes, one file, sent once) to upload a file for the media sends: the user opens it in a browser and picks the file, or the client POSTs the bytes. Returns the `uploadId` the send tools take. Anyone holding the link can fill it, so it is treated like a password |
-| `download-telegram-media` | Telegram | read, **opt-in** | The file a message carries — photo, video, video note, voice, audio, sticker, document — by `chatId` and message `id` from `read-telegram-messages` (messages with a file carry `media`); same delivery as `download-whatsapp-media`: up to 5 MiB inline, up to 25 MiB as a 10-minute link only the same token can follow; ticked separately |
-| `get-mailbox-status` | Email | read | Which mailbox, whether its sync works, when it last ran, and which folders are still backfilling |
+| `download-telegram-media` | Telegram | read, **opt-in** | The file a message carries — photo, video, video note, voice, audio, sticker, document — by `chatId` and message `id` from `read-telegram-messages` (messages with a file carry `media`, and `mediaType`, `mimetype`, `fileName`, `fileSize`, `durationSeconds`, `width`, `height` where the bridge recorded them); same delivery as `download-whatsapp-media`: up to 5 MiB inline, up to 25 MiB as a 10-minute link; ticked separately |
+| `get-mailbox-status` | Email | read | Which mailbox, whether its sync works, when it last ran, which folders are still backfilling, and whether the mail server can search inside messages (`bodySearch`, see [Email connections](imap.md)) |
 | `list-mail-folders` | Email | read | Folders in scope with synced and unread counts; skipped folders (All Mail, Junk, Trash) marked `synced: false` |
 | `list-emails` | Email | read | Headers newest first from one folder or all in scope, 1–100 per page (default 25); filters for date, unread, flagged, attachments |
-| `search-emails` | Email | read | `from`, `to`, `subject` against synced headers and `text` through the mail server's own search; filters for date, unread, attachments; 1–100 per page (default 25) |
+| `search-emails` | Email | read | `from`, `to`, `subject` against synced headers — each word matches a whole word or the start of one (3+ letters), never the middle ([Encryption at rest](encryption.md#searching-encrypted-headers)) — and `text` through the mail server's own search. On a server found unable to search message text, `text` is not applied and the answer says so (`bodySearch.supported: false`) — see [Email connections](imap.md). Filters for date, unread, attachments; 1–100 per page (default 25) |
 | `read-email` | Email | read | One email's headers, body as plain text (fetched live, never stored) and attachment list; `maxChars` 500–100 000 (default 20 000), continued with `offset` |
 | `get-email-attachment` | Email | read | One attachment, fetched live: images as images, text as text, other files embedded — always the whole file; 10 MiB cap by default |
 | `create-email-draft` | Email | **write** | Saves an unsent plain-text draft in the Drafts folder, optionally threaded as a reply; never sends |
@@ -182,6 +231,11 @@ Limits and options worth knowing:
   The same rules apply to the Telegram Messages table's search box.
 - `run-query` holds at most 8 MiB of results; a larger answer is refused (413)
   rather than cut, so select narrower columns or fewer rows.
+- `read-messages` leaves out messages deleted for everyone and counts them in
+  `deletedExcluded`. `includeDeleted: true` returns them as placeholders, never
+  with their text. `search-messages` never finds them.
+- A WhatsApp photo or video sent in HD is two messages, linked by `versionOf`
+  and `hdVersion`. See [whatsapp.md](whatsapp.md#photos-and-videos-sent-in-hd).
 - `read-telegram-messages` leaves deleted and service messages (joins, pins,
   title changes) out unless called with `includeDeleted: true` or
   `includeService: true`, and counts what it left out as `deletedExcluded` and
@@ -294,8 +348,9 @@ are kept per token. A member sees this for their own tokens; whoever manages the
 connection (an admin, or the member who created it) for all of them.
 
 A client whose name first appears more than a day after the token's first client
-gets a **New client** label for two weeks. If you don't recognise it, issue the
-token a new secret. It's a hint only: a client can call itself anything, so a
+gets a **New client** label for two weeks. If you don't recognise it, generate a
+new token for it (**Generate token** in that AI's steps), or, for an app that
+signed in, **Disconnect** it. It's a hint only: a client can call itself anything, so a
 token without the label isn't proven safe, and nothing about access depends on
 these names.
 

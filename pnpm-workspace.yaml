@@ -5,3 +5,22 @@ allowBuilds:
   core-js: false
   esbuild: true
   vue-demi: true
+
+overrides:
+  # ip-address <= 10.7.3: misclassified ranges, unbounded parse work
+  # (Dependabot, five medium). Reaches the web image via imapflow -> socks and
+  # the MCP SDK's express-rate-limit, and the Telegram bridge. Same major.
+  ip-address: ^10.7.4
+  # The rest are Dependabot critical/high alerts whose parents still resolve a
+  # flagged version. None of these packages reaches the published web or bridge
+  # image: they are dev and build tooling, or MCP SDK parts the build leaves out.
+  # Drop an entry once its parent asks for a fixed version.
+  cross-spawn@7: ^7.1.1      # MCP SDK; execa in @nuxt/devtools
+  shell-quote: ^1.11.0       # launch-editor in @nuxt/devtools
+  launch-editor: ^2.14.2     # @nuxt/devtools
+  ws@8: ^8.23.0              # @nuxt/devtools
+  dompurify: ^3.5.0          # posthog-js, which is pinned
+  # A major above what the parent (node-pre-gyp, in @vercel/nft, in nitropack)
+  # asks for. nft only loads it; node-pre-gyp's own commands, which unpack
+  # archives with it, never run here.
+  tar: ^8.0.2

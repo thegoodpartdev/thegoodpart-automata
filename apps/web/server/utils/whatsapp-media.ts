@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import type { McpAuth } from './mcp-auth'
 
 type WhatsappAuth = Extract<McpAuth, { kind: 'whatsapp' }>
+/** What fetching a file needs: the account and its key. A webhook's link has no token. */
+type WhatsappSource = Pick<WhatsappAuth, 'instance' | 'evolution'>
 
 /**
  * WhatsApp media for one message: find it inside the token's chats, describe
@@ -30,8 +32,8 @@ export async function findWhatsappMedia(auth: WhatsappAuth, jid: string, message
 
 /**
  * The stored row of `messageId`, looked up inside `jid` only: 403 for a chat
- * out of scope, 404 for no such message in it. Asserts `jid` first; adds the
- * same person's other JID only if the token reaches it too.
+ * out of scope, 404 for no such message in it, or one that was deleted. Asserts
+ * `jid` first; adds the same person's other JID only if the token reaches it too.
  */
 export async function findScopedMessage(auth: WhatsappAuth, jid: string, messageId: string): Promise<StoredMessage> {
   const links = await lidLinks(auth.instance)
@@ -42,6 +44,12 @@ export async function findScopedMessage(auth: WhatsappAuth, jid: string, message
     throw createError({
       statusCode: 404,
       message: `No message with id ${messageId} in this chat. Pass a message id exactly as read-messages returned it, with the same jid.`,
+    })
+  }
+  if (row.deleted) {
+    throw createError({
+      statusCode: 404,
+      message: 'This message was deleted for everyone, so its content is not available.',
     })
   }
   return row
@@ -115,7 +123,8 @@ const DIRECT_PATH = /^\/[A-Za-z0-9\-._~%][A-Za-z0-9\-._~%/?=&+]*$/
  * host, and a crafted `url` any host at all: a request from Evolution's network
  * to an address the sender chose. Both are checked by how a URL parser reads
  * them, and a node failing either is refused, never cleaned: on every engine,
- * since a reforged server reloading the stored row would fetch the same thing.
+ * since automata-whatsapp-server, reloading the stored row, would fetch the
+ * same thing.
  */
 function mediaReferenceIsSafe(node: Record<string, unknown>): boolean {
   const { url, directPath } = node
@@ -165,7 +174,7 @@ function downloadPayload(media: WhatsappMediaNode): Record<string, unknown> {
  * decrypts it from WhatsApp's CDN (asking the phone to re-upload expired media).
  *
  * Evolution 2.3.7 downloads from the payload as sent (`downloadPayload`).
- * evolution-api-reforged ignores caller content on this route and reloads the
+ * automata-whatsapp-server ignores caller content on this route and reloads the
  * stored message: from 3.3.2 by the full key we send (this row's chat, id and
  * direction); before 3.3.2 by `key.id` alone, which can be another chat's
  * message when the sender-chosen id repeats. So the bytes are checked against
@@ -184,7 +193,7 @@ export async function downloadWhatsappMedia(auth: WhatsappAuth, target: Whatsapp
  * `downloadWhatsappMedia` without the slot, for a caller that holds one itself
  * for longer — the signed-URL route keeps it until the file is delivered.
  */
-export async function fetchWhatsappMedia(auth: WhatsappAuth, target: WhatsappMediaTarget, maxBytes: number): Promise<MediaFile> {
+export async function fetchWhatsappMedia(auth: WhatsappSource, target: WhatsappMediaTarget, maxBytes: number): Promise<MediaFile> {
   const evolution = createEvolutionClient(auth.evolution)
   let answer: { fields: EvolutionMedia | null, data: Buffer | undefined }
   try {
@@ -214,9 +223,9 @@ export async function fetchWhatsappMedia(auth: WhatsappAuth, target: WhatsappMed
     console.error(`[media] WhatsApp download on connection ${auth.instance.id} failed: Evolution answered ${status ?? (error as Error | undefined)?.name ?? 'nothing'}`)
     const said = JSON.stringify((error as { data?: unknown } | undefined)?.data ?? '')
     if (status === 400 && /not of the media type/i.test(said)) {
-      // evolution-api-reforged reloads the stored row and unwraps fewer
-      // wrappers than this app does (album items, edits: reforged#91); say
-      // what it is, not "expired".
+      // automata-whatsapp-server reloads the stored row and unwraps fewer
+      // wrappers than this app does (album items, edits:
+      // automata-whatsapp-server#91); say what it is, not "expired".
       throw createError({
         statusCode: 422,
         message: 'This WhatsApp server cannot download this kind of message (a wrapped one, such as a photo sent as part of an album, or an edited message). Its media is not reachable through this connector yet.',
@@ -252,12 +261,13 @@ export async function fetchWhatsappMedia(auth: WhatsappAuth, target: WhatsappMed
 /**
  * Refuse bytes that are not this message's file. WhatsApp records the SHA-256
  * of the decrypted file on the message (`fileSha256`), so a server that
- * downloaded another message's file — evolution-api-reforged before 3.3.2
+ * downloaded another message's file — automata-whatsapp-server before 3.3.2
  * reloads by `key.id` alone — is caught here, whichever chat it came from, and
  * nothing is returned (409). A message without a readable hash is not checked:
- * stock 2.3.7 and reforged 3.3.2 download this row's own file anyway.
+ * stock 2.3.7 and automata-whatsapp-server 3.3.2 download this row's own file
+ * anyway.
  */
-function assertFileMatches(auth: WhatsappAuth, target: WhatsappMediaTarget, data: Buffer): void {
+function assertFileMatches(auth: WhatsappSource, target: WhatsappMediaTarget, data: Buffer): void {
   const expected = bytesOf(target.media.node.fileSha256)
   if (!expected || expected.length !== 32) return
   if (createHash('sha256').update(data).digest().equals(expected)) return
@@ -265,7 +275,7 @@ function assertFileMatches(auth: WhatsappAuth, target: WhatsappMediaTarget, data
   throw createError({
     statusCode: 409,
     message: 'The WhatsApp server returned a different file than this message carries (another message shares its id), '
-      + 'so nothing was returned. Updating Evolution to evolution-api-reforged 3.3.2 or later fixes this.',
+      + 'so nothing was returned. Updating Evolution to automata-whatsapp-server (formerly evolution-api-reforged) 3.3.2 or later fixes this.',
   })
 }
 

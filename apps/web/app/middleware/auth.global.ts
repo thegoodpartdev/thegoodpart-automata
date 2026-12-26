@@ -32,6 +32,14 @@ const RESET_ROUTES = new Set(['/forgot-password', '/reset-password'])
 const WELCOME_ROUTE = '/welcome'
 
 /**
+ * The OAuth consent screen. Signed out, it goes through sign-in and comes back
+ * (`/login?redirect=`), since an app sent the user here mid-connect and the
+ * request's parameters are the whole point. `oauthReturn` in login.vue is the
+ * only reader of that parameter.
+ */
+const OAUTH_AUTHORIZE_ROUTE = '/oauth/authorize'
+
+/**
  * Session gate. Authentication, plus the two routing decisions that depend on
  * the organization.
  *
@@ -63,11 +71,13 @@ export default defineNuxtRouteMiddleware(async (to) => {
   const isPublic = PUBLIC_ROUTES.has(to.path)
 
   if (!user.value && !isPublic) {
-    return navigateTo('/login')
+    return to.path === OAUTH_AUTHORIZE_ROUTE
+      ? navigateTo({ path: '/login', query: { redirect: to.fullPath } })
+      : navigateTo('/login')
   }
 
   if (user.value && isPublic) {
-    return navigateTo('/instances')
+    return navigateTo(oauthReturn(to.query.redirect) ?? '/instances')
   }
 
   if (!user.value) return
@@ -81,9 +91,10 @@ export default defineNuxtRouteMiddleware(async (to) => {
   }
 
   // First-run setup: the admin whose signup made the organization lands in it
-  // instead of the bare create page, until they finish or skip it. Only the
-  // landing routes redirect — Billing (hosted checkout returns there), Profile
-  // and the rest stay reachable mid-setup.
+  // instead of the bare create page, until they finish or skip it — and so
+  // does any admin whose organization has no connection (`onboarding` says
+  // both). Only the landing routes redirect — Billing (hosted checkout returns
+  // there), Profile and the rest stay reachable mid-setup.
   if (onboarding.value && (to.path === '/instances' || to.path === '/instances/new')) {
     return navigateTo('/welcome')
   }

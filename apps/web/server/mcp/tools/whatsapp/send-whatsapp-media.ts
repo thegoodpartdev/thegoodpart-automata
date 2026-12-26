@@ -1,4 +1,6 @@
 import { z } from 'zod'
+// Explicit, not auto-imported: read at module top level (the TDZ rule).
+import { whatsappRecipientSchema } from '~~/server/utils/chat-jid'
 
 /**
  * Write tool: up to five files, each its own WhatsApp message — photos (JPEG,
@@ -39,11 +41,7 @@ export default defineKindTool({
     openWorldHint: true,
   },
   inputSchema: {
-    number: z.string().min(1).describe(
-      'Recipient: a chat\'s full jid exactly as list-chats or read-messages return it, or, for '
-      + 'someone with no existing chat, a phone number in international format — country code '
-      + 'included, digits only, e.g. 5511999999999',
-    ),
+    number: whatsappRecipientSchema,
     items: sendMediaItemsSchema,
     caption: z.string().max(4096).optional().describe('Text shown under the first file'),
     mentions: mentionsSchema.optional().describe(
@@ -63,12 +61,12 @@ export default defineKindTool({
     const files = await loadSendItems(items)
     const text = captionWithDisclaimer(caption, sendDisclaimer)
 
-    const outcome = await sendFilesInOrder(files, (file, index) => sendWhatsappFile(
+    const outcome = await sendFilesInOrder(files, async (file, index) => sendResult(await sendWhatsappFile(
       number,
       file,
       index === 0 ? text : undefined,
       index === 0 ? checked.mentioned : [],
-    ))
-    return filesSentResult(files, outcome, body => sendResult(body, {}), sendDisclaimer)
+    )))
+    return filesSentResult(files, outcome, sendDisclaimer)
   },
 })

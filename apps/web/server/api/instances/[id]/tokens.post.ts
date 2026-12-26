@@ -28,6 +28,12 @@ const body = z.object({
  *
  * The plaintext is in this response and nowhere else — only its SHA-256 hash is
  * stored. The UI must show it once and say so.
+ *
+ * While OAuth is on (`oauthIssuer()`), no secret is minted: `token` is null and
+ * the row waits like an approved request nobody has collected. The holder's AI
+ * signs in and the consent page collects this row (its default for a row with
+ * no secret), so signing in does not leave a second, unused row beside it; an
+ * assistant that cannot sign in gets a secret by rotating ("Generate token").
  */
 export default defineEventHandler(async (event) => {
   const { instance, actor } = await requireManagedInstance(event, getRouterParam(event, 'id'))
@@ -60,6 +66,7 @@ export default defineEventHandler(async (event) => {
       preset: parsed.expiry,
       scope: scopeFromInput(parsed),
       sendDisclaimer: parsed.send_disclaimer,
+      issueSecret: !oauthIssuer(),
     }, tx)
     await recordHostedEvent(tx, {
       type: 'token.created',

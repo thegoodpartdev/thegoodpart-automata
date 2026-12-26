@@ -34,7 +34,7 @@ export default defineEventHandler(async (event) => {
     throw createError({
       statusCode: 422,
       message: 'This account is on the Evolution server this app is configured with, so it '
-        + 'already reads through NUXT_EVOLUTION_DATABASE_URL. A per-connection database URL '
+        + `already reads through ${evolutionServerDatabaseSetting(deploymentServerOf(instance))}. A per-connection database URL `
         + 'only applies to an account on your own Evolution server.',
     })
   }

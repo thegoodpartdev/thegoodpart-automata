@@ -26,23 +26,32 @@ const props = withDefaults(defineProps<{
   submitLabel: string
   busyLabel: string
   busy?: boolean
-}>(), { startAt: 'basics', basicsCheck: true, busy: false })
+  /** "Skip for now" in first-run setup, where leaving moves the setup on. */
+  cancelLabel?: string
+  /**
+   * No basics step: first-run setup fills them with defaults the caller chose,
+   * and passes no `basics`, so the review offers no way back to a missing step.
+   */
+  skipBasics?: boolean
+}>(), { startAt: 'basics', basicsCheck: true, busy: false, cancelLabel: 'Cancel', skipBasics: false })
 
 const scope = defineModel<TokenScope>({ required: true })
 const disclaimer = defineModel<string | null>('disclaimer', { default: null })
 const emit = defineEmits<{ submit: [], cancel: [] }>()
 
-// Same key as McpTokens and TokenScopeFields: one request, shared.
-const { data: toolData } = useFetch<{ tools: McpToolInfo[] }>(
-  () => `/api/instances/${props.instanceId}/mcp-tools`,
-  { key: `mcp-tools-${props.instanceId}`, lazy: true },
-)
+const { data: toolData } = useToolCatalogue(props.instanceId)
 
 const isDatabase = computed(() => connectionFamily(props.kind) === 'database')
 const canSend = computed(() => allowsSending(scope.value, props.kind, toolData.value?.tools))
 
-const steps = computed<Step[]>(() => ['basics', 'actions', 'reach', ...(canSend.value ? ['sending' as const] : []), 'review'])
-const current = ref<Step>(props.startAt)
+const steps = computed<Step[]>(() => [
+  ...(props.skipBasics ? [] : ['basics' as const]),
+  'actions',
+  'reach',
+  ...(canSend.value ? ['sending' as const] : []),
+  'review',
+])
+const current = ref<Step>(props.skipBasics && props.startAt === 'basics' ? 'actions' : props.startAt)
 const problem = ref('')
 const index = computed(() => steps.value.indexOf(current.value))
 
@@ -54,7 +63,7 @@ watch(steps, (list) => {
 function stepCopy(step: Step): { short: string, question: string } {
   switch (step) {
     case 'basics':
-      return { short: 'Basics', question: 'Name this token' }
+      return { short: 'Basics', question: 'Name this access' }
     case 'actions':
       return { short: 'Actions', question: 'What may it do?' }
     case 'reach':
@@ -68,19 +77,7 @@ function stepCopy(step: Step): { short: string, question: string } {
   }
 }
 
-const reachNoun = computed(() => {
-  switch (props.kind) {
-    case 'whatsapp':
-    case 'telegram':
-      return 'Chats'
-    case 'imap':
-      return 'Folders'
-    case 'postgres':
-      return 'Tables'
-    default:
-      return assertNever(props.kind, 'connection kind')
-  }
-})
+const reachNoun = computed(() => reachNounOf(props.kind))
 
 /** Why a step cannot be left, or `undefined`. */
 function checkStep(step: Step): string | undefined {
@@ -178,7 +175,7 @@ function submit() {
 
     <DialogFooter class="shrink-0">
       <Button type="button" variant="ghost" class="sm:mr-auto" @click="emit('cancel')">
-        Cancel
+        {{ cancelLabel }}
       </Button>
       <Button v-if="index > 0" type="button" variant="outline" @click="back">
         Back

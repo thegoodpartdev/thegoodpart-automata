@@ -29,7 +29,7 @@ export default defineKindTool({
     return {
       ...slot,
       maxBytes: MAX_UPLOAD_BYTES,
-      accepts: ['jpg', 'png', 'pdf', 'docx', 'xlsx', 'pptx', 'txt', 'csv', 'md'],
+      accepts: SENDABLE_EXTENSIONS,
       howTo: 'POST the raw file bytes to uploadUrl (header X-File-Name: the file name), or have the user open it in a browser. Then pass uploadId to a send tool.',
     }
   },

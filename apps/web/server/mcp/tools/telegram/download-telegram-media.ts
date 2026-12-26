@@ -4,7 +4,7 @@ import { z } from 'zod'
  * Fetch the file a Telegram message carries, through the bridge. Never stored.
  * Same rules as `download-whatsapp-media` (WhatsApp): opt-in by name (never covered by
  * "All actions"), chat scope asserted before anything is fetched, small files
- * inline and larger ones by a signed URL only this token can follow.
+ * inline and larger ones by a signed URL that works only while this token does.
  *
  * Telegram does not report a file's size in the synced row, so `auto` first
  * opens the file inline-capped: a reported size over the inline limit is
@@ -26,9 +26,8 @@ export default defineKindTool({
     + 'audio file, sticker or document. Pass the `chatId` and the message `id` exactly as '
     + 'read-telegram-messages returned them; messages with a file carry `media`. Images come back '
     + 'as images and other files as embedded files, when small enough; a larger file comes back as '
-    + 'a `url` that works for ten minutes when fetched with this connection\'s Authorization header, '
-    + 'and only for this token (a client that puts the token in the URL path cannot follow it: use '
-    + '`inline`). `delivery` chooses: `auto` (default) inlines small files, `url` always returns a '
+    + 'a `url` that works for ten minutes with a plain GET, no header needed, and only while this '
+    + 'token may still download it. `delivery` chooses: `auto` (default) inlines small files, `url` always returns a '
     + 'link without fetching the file first (a file that turns out too large or not downloadable is '
     + 'refused when the link is followed), `inline` never does. Self-destructing media is not downloadable, and the account must be '
     + 'online (get-telegram-status). Fetch only what the task needs: each download — inline, or a link '
@@ -55,7 +54,7 @@ export default defineKindTool({
     const mediaKind = await findTelegramMedia(auth, chatId, messageId)
     const inlineMax = mediaInlineMaxBytes()
     const link = (over?: { size?: number }) => {
-      const signed = signMediaUrl({ k: 'telegram', i: auth.instance.id, t: auth.tokenId, c: chatId, m: String(messageId) })
+      const signed = signMediaUrl({ k: 'telegram', i: auth.instance.id, t: auth.tokenId, s: auth.secretStamp, c: chatId, m: String(messageId) })
       if (!signed) throw signedUrlUnavailable(inlineMax, over)
       return mediaUrlResult({ chatId, messageId, media: mediaKind }, signed.url, signed.expiresAt)
     }

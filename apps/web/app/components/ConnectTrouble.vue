@@ -34,9 +34,20 @@ const emit = defineEmits<{ restart: [], phoneCode: [] }>()
 const open = defineModel<boolean>('open', { default: false })
 
 function refreshPage() {
-  if (props.setup) emit('restart')
+  if (props.setup) {
+    helped('refresh')
+    emit('restart')
+  }
   else window.location.reload()
 }
+
+/** Setup's funnel only (composables/analytics.ts): where pairing got hard. */
+function helped(action: AnalyticsEvents['onboarding_pairing_help']['action']) {
+  if (props.setup) track('onboarding_pairing_help', { connection_id: props.id, kind: props.kind, action })
+}
+watch(open, (isOpen) => {
+  if (isOpen) helped('opened')
+})
 
 /** Back to the create form, with this connector already picked. */
 const next = computed<RouteLocationRaw>(() => ({
@@ -99,7 +110,7 @@ const next = computed<RouteLocationRaw>(() => ({
             If your phone won't scan the code. Enter a code on your phone instead.
           </p>
         </div>
-        <Button variant="outline" size="sm" class="shrink-0" @click="emit('phoneCode')">
+        <Button variant="outline" size="sm" class="shrink-0" @click="helped('phone_code'); emit('phoneCode')">
           <SmartphoneIcon class="size-4" />
           Use number
         </Button>

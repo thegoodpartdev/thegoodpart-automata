@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import type { BridgeSent, TelegramBridge } from './telegram'
+import type { TelegramBridge } from './telegram'
+import type { BridgeSent } from './telegram-sent'
 import { MAX_SEND_FILE_BYTES, MAX_SEND_PHOTO_BYTES } from './file-sniff'
 // Explicit, not auto-imported: read at module top level, so this file must
 // evaluate after send-file.ts (the TDZ crash a cross-file top-level read can
@@ -76,13 +77,13 @@ export async function loadSendItems(items: readonly SendFileSource[]): Promise<S
 
 export type MediaSendOutcome<R> = {
   sent: R[]
-  /** Set when a file after the first could not be sent; the ones before it were. */
-  stopped?: { item: number, notSent: number, error: string }
+  /** Why the file after the last one in `sent` failed, which stopped the run. */
+  error?: string
 }
 
 /**
  * Send the files in order, paced. The first failure throws (nothing went
- * out); a later one stops the run and is returned in `stopped`.
+ * out); a later one stops the run and is returned in `error`.
  */
 export async function sendFilesInOrder<R>(
   files: readonly SendFile[],
@@ -99,53 +100,38 @@ export async function sendFilesInOrder<R>(
       const message = (error as { data?: { message?: string }, message?: string }).data?.message
         ?? (error as { message?: string }).message
         ?? 'unknown error'
-      return {
-        sent,
-        stopped: {
-          item: index + 1,
-          notSent: files.length - index,
-          error: `${message}`.replace(/\s*Nothing was sent\.\s*$/, ''),
-        },
-      }
+      return { sent, error: `${message}`.replace(/\s*Nothing was sent\.\s*$/, '') }
     }
   }
   return { sent }
 }
 
-/** The note a partial run carries, in words the caller can act on. */
-function stoppedNote(outcome: MediaSendOutcome<unknown>): string | undefined {
-  const stop = outcome.stopped
-  if (!stop) return undefined
-  return `Only the first ${outcome.sent.length} file(s) were sent. Item ${stop.item} failed (${stop.error}), so it and `
-    + `the ${stop.notSent - 1} after it were not sent. Do not resend the ones that went out.`
-}
-
 /**
- * A media tool's answer: each sent file (shaped by `shape`) named by what it
- * was, `partial` + `note` when the run stopped early, and the disclaimer.
+ * A media tool's answer: each sent file named by what it was, `partial` +
+ * `note` when the run stopped early, and the disclaimer.
  */
-export function filesSentResult<R>(
+export function filesSentResult<R extends object>(
   files: readonly SendFile[],
-  outcome: MediaSendOutcome<R>,
-  shape: (sent: R) => Record<string, unknown>,
+  { sent, error }: MediaSendOutcome<R>,
   disclaimer: string | undefined,
 ) {
-  const note = stoppedNote(outcome)
   return {
-    sent: outcome.sent.map((sent, index) => ({
-      ...shape(sent),
+    sent: sent.map((answer, index) => ({
+      ...answer,
       file: files[index]!.kind === 'photo' ? 'photo' : files[index]!.fileName,
     })),
-    ...(note && { partial: true, note }),
-    ...(disclaimer && { disclaimerAppended: disclaimer }),
+    ...(error !== undefined && {
+      partial: true,
+      note: `Only the first ${sent.length} file(s) were sent. Item ${sent.length + 1} failed (${error}), so it and `
+        + `the ${files.length - sent.length - 1} after it were not sent. Do not resend the ones that went out.`,
+    }),
+    ...disclaimerField(disclaimer),
   }
 }
 
 /**
  * One file through Evolution's `sendMedia`: a photo as `image`, anything else
- * as `document` under its cleaned name. Bytes as base64, never a URL Evolution
- * would download from inside our network (send-file.ts). The caller has run
- * `assertSendRecipient`; `postEvolutionSend` relays a refusal and watches the ack.
+ * as `document` under its cleaned name. The caller has run `assertSendRecipient`.
  */
 export async function sendWhatsappFile(
   number: string,
@@ -153,16 +139,14 @@ export async function sendWhatsappFile(
   caption: string | undefined,
   mentioned: readonly string[] = [],
 ): Promise<Record<string, unknown>> {
-  // Upload to WhatsApp included; the default 30 s is sized for text.
-  return postEvolutionSend('/message/sendMedia', number, {
-    number,
+  return postWhatsappMedia(number, {
     mediatype: file.kind === 'photo' ? 'image' : 'document',
     mimetype: file.mimeType,
-    media: file.bytes.toString('base64'),
+    bytes: file.bytes,
     fileName: file.fileName,
-    ...(caption && { caption }),
-    ...(mentioned.length && { mentioned }),
-  }, 120_000)
+    caption,
+    mentioned,
+  })
 }
 
 /** The caption with the disclaimer, refused when that passes Telegram's limit. */

@@ -17,6 +17,12 @@
  */
 export default defineNitroPlugin((nitroApp) => {
   nitroApp.hooks.hook('request', (event) => {
+    if (isOAuthPath(event.path)) {
+      // redactPath drops the query (and a metadata path's segment).
+      const req = event.node?.req
+      if (req?.originalUrl) req.originalUrl = redactPath(req.originalUrl)
+      return
+    }
     if (!isMcpPath(event.path)) return
 
     // Marker for any downstream logging you add.
@@ -29,7 +35,7 @@ export default defineNitroPlugin((nitroApp) => {
   })
 
   nitroApp.hooks.hook('error', (error, ctx) => {
-    if (!isMcpPath(ctx.event?.path)) return
+    if (!isMcpPath(ctx.event?.path) && !isOAuthPath(ctx.event?.path)) return
 
     if (ctx.event) {
       ctx.event._path = redactPath(ctx.event._path)

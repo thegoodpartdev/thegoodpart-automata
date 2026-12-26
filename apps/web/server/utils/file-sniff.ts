@@ -1,5 +1,6 @@
 /**
- * What a file to send really is, decided from its bytes (#314). No imports, so
+ * What a file to send really is, decided from its bytes (#314). Imports only
+ * Node built-ins, so
  * `pnpm test:send-file` loads it directly.
  *
  * **An allowlist, decided by content.** The caller's file name and the server's
@@ -16,6 +17,7 @@
  *
  * Everything else is refused, naming what it looks like where we can tell.
  */
+import { isUtf8 } from 'node:buffer'
 
 /**
  * Largest photo sent. WhatsApp recompresses above this anyway; Telegram's
@@ -31,10 +33,15 @@ export const MAX_SEND_PHOTO_BYTES = 5 * 1024 * 1024
  */
 export const MAX_SEND_FILE_BYTES = 16 * 1024 * 1024
 
+/** Every type a send accepts, by the extension it goes out under. */
+export const SENDABLE_EXTENSIONS = ['jpg', 'png', 'pdf', 'docx', 'xlsx', 'pptx', 'txt', 'csv', 'md'] as const
+
+type DocumentExtension = Exclude<typeof SENDABLE_EXTENSIONS[number], 'jpg' | 'png'>
+
 export type SniffedType =
   | { kind: 'photo', mimeType: 'image/jpeg', extension: 'jpg' }
   | { kind: 'photo', mimeType: 'image/png', extension: 'png' }
-  | { kind: 'document', mimeType: string, extension: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'txt' | 'csv' | 'md' }
+  | { kind: 'document', mimeType: string, extension: DocumentExtension }
 
 export type SniffResult = SniffedType | { refused: string }
 
@@ -147,13 +154,7 @@ function zipEntryNames(bytes: Uint8Array): string[] | undefined {
 }
 
 function textType(bytes: Uint8Array, nameHint: string | undefined): SniffedType | undefined {
-  if (bytes.includes(0)) return undefined
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  }
-  catch {
-    return undefined
-  }
+  if (bytes.includes(0) || !isUtf8(bytes)) return undefined
   const hinted = /\.([A-Za-z]{1,8})$/.exec(nameHint ?? '')?.[1]?.toLowerCase()
   const extension = hinted === 'csv' || hinted === 'md' ? hinted : hinted === 'markdown' ? 'md' : 'txt'
   return { kind: 'document', mimeType: TEXT_TYPES[extension], extension }

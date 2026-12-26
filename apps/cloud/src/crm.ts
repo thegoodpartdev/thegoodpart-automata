@@ -1,12 +1,12 @@
 import type { BrevoSettings } from './config.ts'
 import type { Sql } from './db.ts'
 import { describeError } from './http-error.ts'
+import { PRO_STATUSES } from './plans.ts'
 
 /**
  * Brevo: the only file that talks to the CRM, the way billing.ts is the only
  * one that talks to Stripe. Plain fetch, no SDK — a handful of endpoints.
- * `docs/plans/brevo-crm-sync.md` is the design; `docs/billing.md` the
- * operator's side.
+ * `docs/billing.md` is the operator's side.
  *
  * Rules that hold it up:
  *
@@ -23,7 +23,9 @@ import { describeError } from './http-error.ts'
  * - **A fixed attribute list** (`ATTRIBUTES`). Nothing about connections or
  *   tokens goes to Brevo, and of usage only two dates — the last MCP call by
  *   the user and by anyone in their organization — and only while the
- *   organization has Telemetry on (`activityDates`). Adding a field is a
+ *   organization has Telemetry on (`activityDates`). Of billing history, only
+ *   the day the organization's Pro subscription ended and whether it ever paid
+ *   (`subscriptionHistory`), for winback campaigns. Adding a field is a
  *   decision recorded in the plan, not a one-line change. Blacklist and
  *   unsubscribe state are never sent: they belong to Brevo.
  * - **Never logged:** the address, the name, the key, request bodies, or
@@ -47,8 +49,9 @@ type AttributeType = 'text' | 'date' | 'boolean'
  * What an update sends to empty an attribute. Brevo's reference does not say;
  * verified against a real contact on 2026-11-12: `""` empties a date
  * attribute, while `null` answers 204 and changes nothing. Used only for the
- * activity dates: a value Brevo silently ignored would leave a date behind
- * after Telemetry was turned off — so never "simplify" this to `null`.
+ * activity dates and `PRO_ENDED_ON`: a value Brevo silently ignored would
+ * leave a date behind after Telemetry was turned off, or after a customer
+ * resubscribed — so never "simplify" this to `null`.
  */
 const CLEARED = ''
 
@@ -65,6 +68,8 @@ export const ATTRIBUTES = {
   PLAN: 'text',
   LAST_MCP_USE: 'date',
   ORG_LAST_MCP_USE: 'date',
+  PRO_ENDED_ON: 'date',
+  PRO_EVER_PAID: 'boolean',
 } as const satisfies Record<string, AttributeType>
 
 type AttributeName = keyof typeof ATTRIBUTES
@@ -89,6 +94,10 @@ export interface CrmUser {
   last_mcp_use?: string
   /** The same for anyone in their organization. */
   org_last_mcp_use?: string
+  /** UTC day (`YYYY-MM-DD`) the organization's latest Stripe subscription ended; absent while it is on Pro, or never had one. */
+  pro_ended_on?: string
+  /** Whether any of the organization's subscriptions was ever paid (`first_paid_at`). */
+  pro_ever_paid: boolean
 }
 
 export type Upserted = 'created' | 'claimed' | 'updated'
@@ -216,13 +225,18 @@ export class Crm {
     await this.call('POST', '/contacts/doubleOptinConfirmation', { email, includeListIds: [listId], templateId, redirectionUrl })
   }
 
-  /** Current state of these users, keyed by id. A user with no row is absent. */
+  /**
+   * Current state of these users, keyed by id. A user with no row is absent.
+   * The one query that builds a `CrmUser`: the outbox consumer, the daily
+   * activity pass and the backfill all send what it reads.
+   */
   async loadUsers(ids: string[]): Promise<Map<string, CrmUser>> {
     if (ids.length === 0) return new Map()
     const rows = await this.sql<CrmUser[]>`
       SELECT u.id, u.email, u.name, u.created, u.marketing_consent_at,
              m.role, o.id AS org_id, o.name AS org_name, o.plan_label,
-             ${activityDates(this.sql)}
+             ${activityDates(this.sql)},
+             ${subscriptionHistory(this.sql)}
       FROM app.users u
       LEFT JOIN app.memberships m ON m.user_id = u.id
       LEFT JOIN app.organizations o ON o.id = m.org
@@ -478,7 +492,7 @@ export class Crm {
   }
 }
 
-type Attributes = Partial<Record<AttributeName, string | boolean | typeof CLEARED>>
+export type Attributes = Partial<Record<AttributeName, string | boolean | typeof CLEARED>>
 
 /**
  * The two activity dates as select-list columns, for a query joining the user
@@ -508,21 +522,66 @@ function activityDates(sql: Sql) {
 }
 
 /**
+ * `PRO_ENDED_ON` and `PRO_EVER_PAID` as select-list columns, for a query
+ * joining the organization as `o`. A live read of `cloud.stripe_subscriptions`
+ * (every subscription Stripe listed for the organization, never deleted), so
+ * the `plan.changed` that a cancellation writes — in the same transaction as
+ * the subscription rows — sends the date, and the one a resubscribe writes
+ * clears it.
+ *
+ * A subscription belongs to the organization by `organization_id`, or, for a
+ * row written without one, by the organization's Stripe customer.
+ *
+ * - `pro_ended_on`: the UTC day of the latest `ended_at`, only while the
+ *   organization's status is not Pro (`PRO_STATUSES`). An
+ *   `incomplete_expired` subscription is left out: its first payment never
+ *   went through, so it never held Pro and there is nothing to win back.
+ * - `pro_ever_paid`: any subscription with `first_paid_at`, whatever its
+ *   status — separates paying customers from trial-only churn.
+ */
+function subscriptionHistory(sql: Sql) {
+  const pro = [...PRO_STATUSES]
+  const ofOrg = sql`(s.organization_id = o.id OR (s.organization_id IS NULL AND s.customer_id = o.stripe_customer_id))`
+  return sql`
+    CASE WHEN NOT COALESCE(o.subscription_status = ANY(${pro}), false) THEN (
+      SELECT to_char(max(s.ended_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+      FROM cloud.stripe_subscriptions s
+      WHERE ${ofOrg} AND s.status <> 'incomplete_expired'
+    ) END AS pro_ended_on,
+    COALESCE((
+      SELECT bool_or(s.first_paid_at IS NOT NULL)
+      FROM cloud.stripe_subscriptions s
+      WHERE ${ofOrg}
+    ), false) AS pro_ever_paid
+  `
+}
+
+/**
  * The attributes for one contact. A value the user does not have is left out
  * rather than sent empty, so it never clears what is there; every user has a
  * membership, so in practice only the signup facts are ever missing — and
  * those must stay as the signup set them.
  *
- * The activity dates are the exception: always sent, and sent `CLEARED` when
- * absent, since absent means "Telemetry is off" (or no call yet) and a date
- * left behind would keep describing activity the organization opted out of.
+ * The exceptions are always sent:
+ *
+ * - the activity dates, `CLEARED` when absent, since absent means "Telemetry
+ *   is off" (or no call yet) and a date left behind would keep describing
+ *   activity the organization opted out of;
+ * - `PRO_ENDED_ON`, `CLEARED` when absent, since absent means "on Pro" (or
+ *   never subscribed) and a date left behind after a resubscribe would put a
+ *   paying customer in a winback campaign;
+ * - `PRO_EVER_PAID`, true or false.
+ *
+ * A create leaves the `CLEARED` ones out (`withoutCleared`).
  */
-function attributesOf(user: CrmUser, facts?: SignupFacts): Attributes {
+export function attributesOf(user: CrmUser, facts?: SignupFacts): Attributes {
   const attributes: Attributes = {
     FULL_NAME: user.name,
     SIGNUP_DATE: user.created.slice(0, 10),
     LAST_MCP_USE: user.last_mcp_use ?? CLEARED,
     ORG_LAST_MCP_USE: user.org_last_mcp_use ?? CLEARED,
+    PRO_ENDED_ON: user.pro_ended_on ?? CLEARED,
+    PRO_EVER_PAID: user.pro_ever_paid,
   }
   if (user.org_id) attributes.ORG_ID = user.org_id
   if (user.org_name) attributes.ORG_NAME = user.org_name
@@ -535,7 +594,7 @@ function attributesOf(user: CrmUser, facts?: SignupFacts): Attributes {
   return attributes
 }
 
-function withoutCleared(attributes: Attributes): Attributes {
+export function withoutCleared(attributes: Attributes): Attributes {
   return Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== CLEARED)) as Attributes
 }
 

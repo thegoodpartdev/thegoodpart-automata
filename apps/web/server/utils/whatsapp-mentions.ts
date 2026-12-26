@@ -32,9 +32,9 @@ export const mentionsSchema = z.array(
   + 'each one\'s `mention` text ("@" and the digits before the "@" of the jid) where the tag should appear.',
 )
 
-/** The `@<digits>` a mention of `jid` needs in the text. */
+/** The `@<digits>` a mention of `jid` needs in the text; a device suffix (`123:4@…`) is not part of it. */
 export function mentionTextOf(jid: string): string {
-  return `@${jid.slice(0, jid.indexOf('@'))}`
+  return `@${jid.split(/[:@]/, 1)[0]}`
 }
 
 /**

@@ -33,6 +33,8 @@ Self-hosted deployments never run the cloud service.
 | Telemetry | always on, stored 30 days | the same | optional, off by default |
 | WhatsApp history at pairing | recent only | recent only | recent, or full if chosen |
 | Telegram history at linking | last 90 days, up to 20,000 messages per chat | the same | the deployment's setting (365 days by default), 20,000 messages per chat to start, more per chat on request |
+| Storage (today: stored email text, for search inside emails) | 100 MB per organization | the same | 1 GB per organization |
+| [Webhooks](webhooks.md) | none | none | unlimited, up to 20 per connection |
 
 **Two versions of Free.** Which one an organization is on is
 `app.organizations.free_tier`, written once at signup from
@@ -44,6 +46,16 @@ and keeps the original numbers. There is no switch between versions in the
 app; moving one organization by hand is
 `UPDATE app.organizations SET free_tier = 2 WHERE id = '…'`, after which the
 next sync or cloud boot writes its limits.
+
+**Stored email text.** An IMAP connection whose owner turns on email text
+storage (see [imap.md](imap.md)) keeps each email's text, encrypted, so
+`search-emails` can search inside emails on servers that can't.
+`max_storage_bytes` on the organization caps it, across every connection:
+100 MB on Free, 1 GB on Pro, NULL (unlimited) self-hosted. Unlike every other
+limit it is set on Pro too, since it is disk kept for as long as a mailbox is
+connected, so it never decides whether an organization reads as Free (`hasLimits`
+leaves it out). Reaching it refuses nothing: the oldest stored text is dropped so
+the newest stays searchable. More storage for sale is a later change.
 
 **Weekly tool calls (Free, version 2).** `max_tool_calls_per_week` on the
 organization; NULL is unlimited (Pro, original Free, every self-hosted
@@ -110,7 +122,7 @@ deployment settings (`NUXT_MCP_RATE_*`; see
 [self-hosting.md](self-hosting.md#mcp-rate-limits)). They are not plan rules:
 `plans.ts` writes no number for them. The copy on both plans says "Unlimited
 requests*", with the fine print "\* Subject to generous rate limits. Rate limits
-are to protect our servers from abuse." under the plan cards in `signup.vue` and
+are to protect our servers from abuse." under the plan table in `signup.vue` and
 under the Pro list in `billing.vue`. Keep the asterisk and the fine print
 together. If the budgets ever differ by plan,
 they become `max_*`-style columns written by the cloud service, like the
@@ -161,6 +173,8 @@ Free allows:
   current Free the weekly tool-call limit applies again too.
 - Every other token answers **403**, never 401, so the MCP client keeps it.
   Resubscribing brings every token back with nothing to reconfigure.
+- Its [webhooks](webhooks.md) send nothing. After an upgrade they send new
+  messages only, not what arrived in between.
 - Everyone in the organization sees a banner about it.
 - Telemetry becomes required: every tool call and its reason are recorded, and
   admins cannot turn it off.
@@ -178,6 +192,8 @@ The plan and its limits are kept apart:
 - **Plan:** Stripe status, decided by the billing code.
 - **Limits:** three plain numbers on each organization, `max_connections`, `max_tokens` and `max_members`. NULL means unlimited.
 - **Required telemetry:** one flag on each organization, `tool_calls_required`. While it is true, every MCP tool call and the reason Claude gave for it are recorded and the organization can't turn that off. It's true on Free and false on Pro. See "Telemetry" in [using-automata.md](using-automata.md).
+- **Stored email text:** `max_storage_bytes`, bytes of email text the organization's IMAP connections may store for search. NULL means unlimited; unlike the three above it is set on Pro too (1 GB), and reaching it drops the oldest text rather than refusing anything.
+- **Webhooks:** `max_webhooks`, how many outgoing webhooks may send. 0 on Free, NULL (unlimited) on Pro.
 - **Recent history only:** one more flag, `recent_history_only`. While it is true, the organization's WhatsApp connections on this deployment's Evolution server can't import full history, and its Telegram accounts linked on this deployment's bridge fetch only 90 days of history (see above). It's true on Free and false on Pro.
 
 The cloud service writes those values whenever a subscription changes, and for every organization each time it starts. The web app's checks only ever read them, so they keep working, from the database, even while the cloud service is down.
@@ -187,7 +203,7 @@ A new organization gets the limits in `app.entitlement_defaults`, which the clou
 Unsetting `NUXT_CLOUD_URL` stops new limits from being written. It does **not** clear limits already written. A deployment that switches the hosted offering off after using it should clear them:
 
 ```sql
-UPDATE app.organizations SET max_connections = NULL, max_tokens = NULL, max_members = NULL, plan_label = NULL, tool_calls_required = false, recent_history_only = false;
+UPDATE app.organizations SET max_connections = NULL, max_tokens = NULL, max_members = NULL, max_tool_calls_per_week = NULL, max_storage_bytes = NULL, max_webhooks = NULL, plan_label = NULL, tool_calls_required = false, recent_history_only = false;
 ```
 
 ## Account events
@@ -220,7 +236,7 @@ When someone asks for their data to be erased (GDPR Art. 17), ask them to delete
 
 **Not done, by hand or not at all:**
 
-- **Evolution's `"IsOnWhatsapp"` cache.** Evolution keeps one table of numbers seen by any account on the server: contacts (including every contact a history import brings in at pairing), message senders, group participants and number lookups. No column names the account, so nothing links a row to the deleted connection, and the app only ever reads Evolution's database. The contacts' numbers are those people's data, not the requester's, and cannot be traced back to the account, so they are not part of the request. What bounds them is age: Evolution reads only rows refreshed within `DATABASE_SAVE_IS_ON_WHATSAPP_DAYS` (7), and since fork 3.4.0 deletes older ones every hour ([evolution-api-reforged#99](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged/issues/99)). The requester's own number is theirs: remove it by hand if they give it to you (the connection, and the number Evolution recorded on it, are gone by now):
+- **Evolution's `"IsOnWhatsapp"` cache.** Evolution keeps one table of numbers seen by any account on the server: contacts (including every contact a history import brings in at pairing), message senders, group participants and number lookups. No column names the account, so nothing links a row to the deleted connection, and the app only ever reads Evolution's database. The contacts' numbers are those people's data, not the requester's, and cannot be traced back to the account, so they are not part of the request. What bounds them is age: Evolution reads only rows refreshed within `DATABASE_SAVE_IS_ON_WHATSAPP_DAYS` (7), and since fork 3.4.0 deletes older ones every hour ([automata-whatsapp-server#99](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server/issues/99)). The requester's own number is theirs: remove it by hand if they give it to you (the connection, and the number Evolution recorded on it, are gone by now):
 
   ```sql
   SELECT "remoteJid", "jidOptions" FROM "IsOnWhatsapp"
@@ -318,7 +334,7 @@ The web UI loads PostHog's browser library when `NUXT_PUBLIC_POSTHOG_KEY` is set
 - **No cookies.** PostHog keeps its state in memory, so there is no consent banner. A visitor who is not signed in counts as a new person on each page load. The only thing stored in the browser is an opt-out flag, in localStorage, for users whose organization has telemetry off.
 - **Follows the organization's Telemetry switch** (Organization page). Free requires it, so Free users are always captured. On Pro it is the admin's choice, off by default: when a member of a Pro organization with Telemetry off signs in, the browser sends one `telemetry_opted_out` event under their user id (no email), sets `telemetry_opted_out` on their PostHog person, and then stops sending anything. Turning the switch back on resumes capture in that browser.
 - **Identified by user id**, with email and name as person properties, once signed in and only where the organization records telemetry. The organization is a PostHog group (`organization`, with its name and plan).
-- **Product events**, besides pageviews and autocapture: `connection_created` (kind, whether on the user's own server, WhatsApp full-history choice), `connection_deleted` (kind), `token_created` (kind, expiry, tool/chat/table scope as switches and a tool count, whether issued to another member) and `token_revoked` — each with the connection id, sent from the browser once the server has answered. Never labels, chat/folder/table names, hosts or token secrets. Don't bill from them.
+- **Product events**, besides pageviews and autocapture: `connection_created` (kind, whether on the user's own server, WhatsApp full-history choice), `connection_deleted` (kind), `token_created` (kind, expiry, tool/chat/table scope as switches and a tool count, whether issued to another member) and `token_revoked` — each with the connection id, sent from the browser once the server has answered. First-run setup adds `onboarding_step_viewed` (step, connector kind, connection id once it exists), `onboarding_paired`, `onboarding_ai_picked` (which AI's steps were opened), `onboarding_ended` (finished, finish later, skip for now, no thanks), `onboarding_pairing_help` (help opened, refresh, phone-number code) and `onboarding_connection_gone`: setup's steps differ only in the query string, which never reaches PostHog. Never labels, chat/folder/table names, hosts or token secrets. Don't bill from them.
 - **Erased when the account is deleted**, by the cloud service (below).
 - **What is never sent.** Autocapture masks all element text and attributes, so a click on a message, chat, contact or form field sends no content. Session replay, surveys, heatmaps and exception capture are off. URLs lose their query and hash (verification and password-reset links carry tokens there), and invitation links are sent as `/invite/:code`.
 
@@ -377,10 +393,14 @@ A contact is keyed on the user's id (Brevo's `ext_id`), so an email change updat
 | `PLAN` | the organization's current plan (`Free`, `Pro`, `Pro (trial)`) |
 | `LAST_MCP_USE` | the UTC day of the user's last MCP call on their organization's connections; empty if none, or while Telemetry is off |
 | `ORG_LAST_MCP_USE` | the same for anyone in their organization |
+| `PRO_ENDED_ON` | the UTC day the organization's most recent Stripe subscription ended; empty while it is on Pro (`trialing`, `active`, `past_due`) or never subscribed. A checkout whose first payment never went through (`incomplete_expired`) does not count |
+| `PRO_EVER_PAID` | whether any of the organization's subscriptions was ever paid (`first_paid_at` set, see "Revenue data"): `true` for a paying customer who left, `false` for trial-only churn |
 
 That is the whole list. Nothing about connections or tokens is sent, and of usage only those two dates. They follow the organization's **Telemetry** switch (always on for Free, the admin's choice on Pro): while it is off they are not sent, and a date already in Brevo is cleared. The service creates any missing attribute when it starts, and refuses to start the sync if one exists with a different type.
 
-Promo campaigns for Free users only: filter on `PLAN` equals `Free`. Winback: filter on `ORG_LAST_MCP_USE` older than N days (empty = never used, or Telemetry off).
+Promo campaigns for Free users only: filter on `PLAN` equals `Free`. Winback of customers who left Pro: filter on `PLAN` equals `Free` and `PRO_ENDED_ON` N days ago, adding `PRO_EVER_PAID` is true for paying customers only (false = left during the trial). `PLAN` equals `Free` alone can't tell them apart from users who never upgraded, and Brevo has no "attribute changed" trigger, so a daily filter on the date is the way. Inactive users: filter on `ORG_LAST_MCP_USE` older than N days (empty = never used, or Telemetry off).
+
+**The billing attributes follow plan changes.** A cancellation and a resubscribe each write `plan.changed`, in the same transaction as the subscription rows, so the contact of every member gets the date set, or cleared, within a pass. `PRO_ENDED_ON` is cleared (`""`) on resubscribe, like the activity dates, so a paying customer never stays in a winback filter. Nothing else moves them: a `first_paid_at` found by a later reconcile reaches the contact with that user's next event, or the next backfill.
 
 **Activity dates are synced daily, not per event.** A call writes no outbox event, and neither does turning Telemetry off. Once per UTC day (checked every ten minutes, so a restart or a pause resumes soon) the service compares each member's current dates with what it last sent (`cloud.crm_last_use`) and updates only the contacts that differ, through the same upsert as everything else. `cloud.daily_jobs` holds the finished day and a lease, so replicas run it once. The first run after deploying sends every user who has ever made a call. Event-driven updates carry the current dates too.
 
@@ -454,6 +474,7 @@ pnpm cloud:crm-backfill       # locally, with the variables in the root .env
 - It is safe to rerun, and safe to run while the service is running. An account that already has a contact is updated, and updates never touch lists.
 - New contacts go on the product list, and on the marketing list only when the account ticked the box at signup. Accounts from before the checkbox were never asked, so none of them reach it.
 - It sends no `SIGNUP_PLAN` or `INVITED`, because none were recorded for these accounts.
+- **Run it once after deploying a new attribute.** Contacts only change when an event names their user, so an attribute added later stays empty on every existing contact until then. `PRO_ENDED_ON` / `PRO_EVER_PAID`: organizations that left Pro before the deploy write no new `plan.changed`, so their members get the date only from the backfill.
 
 ### When Brevo says no
 
@@ -501,6 +522,12 @@ Under **Settings → Billing → Customer portal**:
   subscriptions.
 - **Do not allow:** changing quantities or switching plans. Seats follow
   membership, and the app resets any quantity edited by hand.
+
+Checkout refuses prepaid cards (`funding_types_blocked: ['prepaid']` on the
+session), so a trial can't start on a throwaway card. That restriction covers
+Checkout only: the portal's "update payment method" accepts any card. To close
+that too, add a Radar rule under **Radar → Rules**:
+`Block if :card_funding: = 'prepaid'` (custom rules need Radar for Fraud Teams).
 
 ### 4. Turn on Stripe's own emails
 

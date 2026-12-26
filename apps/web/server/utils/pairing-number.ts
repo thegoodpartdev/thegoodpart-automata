@@ -52,7 +52,7 @@ export function parsePairingNumber(input: unknown): PairingNumberResult {
  *
  * Since Baileys 7.2.0 `requestPairingCode` rejects when WhatsApp refuses (its
  * error text, such as `rate-overlimit`, and numeric code), and
- * evolution-api-reforged hands that on as `pairingCodeError: { reason, code? }`
+ * automata-whatsapp-server hands that on as `pairingCodeError: { reason, code? }`
  * beside `pairingCode: null` in the QR object. Without it the page waited on
  * "Asking WhatsApp for a code…" for a code that was never coming. Older
  * Evolution answers no such field; nothing changes there.

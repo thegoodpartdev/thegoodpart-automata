@@ -12,5 +12,10 @@ export default defineEventHandler(async (event) => {
   // Webhooks authenticate with a shared secret, not a cookie.
   if (event.path.startsWith('/api/webhook/')) return
 
+  // OAuth's machine endpoints and public documents: the client authenticates
+  // with a code, refresh token or nothing, never a cookie. Only the consent page
+  // (`/oauth/authorize`) and `/api/oauth/*` are session surfaces.
+  if (isOAuthMachinePath(event.path)) return
+
   event.context.user = await getSessionUser(event)
 })

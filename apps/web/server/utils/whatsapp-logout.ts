@@ -197,3 +197,36 @@ function banEnd(expire: unknown, disconnectedAt: string | undefined): string | u
   if (Number.isNaN(from)) return undefined
   return new Date(from + seconds * 1000).toISOString()
 }
+
+/**
+ * How long after our own logout a live `open` may still be the old socket's.
+ * Bounds the damage of a clock that disagrees: past it, `open` is taken at its
+ * word again.
+ */
+export const LOGOUT_SETTLE_MAX_MS = 10 * 60_000
+
+/**
+ * Whether a live `open` is left over from the session this app just logged out,
+ * rather than a new link.
+ *
+ * Evolution answers the logout before its own state changes: Baileys closes the
+ * socket without waiting, and automata-whatsapp-server handles that close in the
+ * same per-account queue as history batches. An account logged out while its
+ * first import is still being stored (Import full history right after pairing)
+ * therefore reads `open` on a dead socket until the queue gets there: 44 s in
+ * production on 2026-12-25, shown as Stuck instead of a QR code.
+ *
+ * Every real open writes the `"Instance"` row, so an `open` whose row was last
+ * written before the logout is the old one. A row write time that could not be
+ * read proves nothing, and `open` is believed as before.
+ */
+export function openIsFromBeforeLogout(
+  loggedOutAt: string | undefined,
+  rowWrittenAt: string | undefined,
+  now = Date.now(),
+): boolean {
+  const loggedOut = loggedOutAt ? Date.parse(loggedOutAt) : Number.NaN
+  const written = rowWrittenAt ? Date.parse(rowWrittenAt) : Number.NaN
+  if (Number.isNaN(loggedOut) || Number.isNaN(written)) return false
+  return written <= loggedOut && now - loggedOut < LOGOUT_SETTLE_MAX_MS
+}

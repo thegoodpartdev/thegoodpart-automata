@@ -11,9 +11,9 @@
  */
 export default defineEventHandler(async () => {
   const promo = hostedMode() ? activePromo() : undefined
-  const discount = promo && await promoDiscount(promo.code)
+  const [selfSignup, discount] = await Promise.all([selfSignupPolicy(), promo && promoDiscount(promo.code)])
   return {
-    selfSignup: await selfSignupPolicy(),
+    selfSignup,
     verification: emailVerificationRequired(),
     billing: hostedMode(),
     ...(promo && { promo: { ...promo, ...(discount && { discount }) } }),

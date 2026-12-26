@@ -37,7 +37,10 @@ export default defineKindTool({
     + 'the start of the conversation, and `note` says why. `history.gapSince` means edits '
     + 'or deletions around that time may be missing. Telegram edits messages in place: '
     + '`text` is the current wording, `editedAt` says it changed, and the earlier wording '
-    + 'is not available. Deleted messages are left out and counted in `deletedExcluded`; '
+    + 'is not available. `media` says what a message carries; `document` is any file but a '
+    + 'photo, videos and voice notes included. When it is a file, `mediaType`, `mimetype`, `fileName`, `fileSize` (bytes), `durationSeconds`, `width` and `height` '
+    + '(pixels) describe it, whatever its size, including files too large to download. Messages '
+    + 'synced before this was recorded carry only `media`. Deleted messages are left out and counted in `deletedExcluded`; '
     + 'their text is not kept. Service messages (joins, pins, title changes) are left out '
     + 'unless `includeService` is set, counted in `serviceMessagesExcluded`; with '
     + '`excludedAtLeast` both counts are lower bounds. Reactions are '
@@ -96,7 +99,7 @@ export default defineKindTool({
       topicId,
       includeDeleted,
       includeService,
-      ...(cursorIn && { after: { ts: cursorIn.ts, id: cursorIn.id } }),
+      after: cursorIn,
     })
 
     if (cursorIn) {

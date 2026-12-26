@@ -1,22 +1,23 @@
 # Deploying to Railway
 
-Up to five services. Two are built from this repo; Redis and evolution you
-provision only for WhatsApp, the Telegram bridge only for Telegram. Postgres is
-always there — it holds the app's own tables. A deployment that serves database
-connections alone is **Postgres** and **web**.
+Up to five services, named as the Railway template names them. Two are built
+from this repo; Redis and the WhatsApp Bridge you provision only for WhatsApp,
+the Telegram Bridge only for Telegram. Postgres is always there — it holds the
+app's own tables. A deployment that serves database connections alone is
+**Postgres** and **Automata MCP**.
 
 | Service | Source | Target port | Volume |
 |---|---|---|---|
 | **Postgres** | Railway template | — | managed |
 | **Redis** *(WhatsApp only)* | Railway template | — | managed |
-| **evolution** *(WhatsApp only)* | image `ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.6.3` (pin the digest: see below) | 8080 | `/evolution/instances` |
-| **telegram-bridge** *(Telegram only)* | image `ghcr.io/ju-li/automata-mcp-telegram-bridge:1`, or this repo, root directory `/`, Dockerfile path `/apps/telegram-bridge/Dockerfile` | 8095 | — |
-| **web** | image `ghcr.io/ju-li/automata-mcp-web:1`, or this repo, root directory `/`, Dockerfile path `apps/web/Dockerfile` | Railway's `PORT` (8080 unless you set it) | — |
+| **WhatsApp Bridge** *(WhatsApp only)* | image `ghcr.io/operational-intelligence-inc/automata-whatsapp-server:3.6.13` (pin the digest: see below) | 8080 | `/evolution/instances` |
+| **Telegram Bridge** *(Telegram only)* | image `ghcr.io/ju-li/automata-mcp-telegram-bridge:1`, or this repo, root directory `/`, Dockerfile path `/apps/telegram-bridge/Dockerfile` | 8095 | — |
+| **Automata MCP** | image `ghcr.io/ju-li/automata-mcp-web:1`, or this repo, root directory `/`, Dockerfile path `apps/web/Dockerfile` | Railway's `PORT` (8080 unless you set it) | — |
 
 The published images are the simpler route and the one a Railway template uses —
 see [Releases](releases.md). Building from the repo is for running unreleased code.
 
-When built from the repo, the web service and the Telegram bridge build from the **repo root**, not their
+When built from the repo, Automata MCP and the Telegram Bridge build from the **repo root**, not their
 `apps/` directory — the lockfile and workspace manifest live there. Leave the root
 directory at `/` and set the Dockerfile path. A root directory of
 `/apps/telegram-bridge` fails the build with `"/pnpm-workspace.yaml": not found`.
@@ -25,7 +26,7 @@ If you use watch paths, the bridge needs `/apps/telegram-bridge/**` and
 
 The bridge needs no volume: its sessions and chats are in Postgres.
 
-> **The evolution volume is not optional.** Without `/evolution/instances`, every
+> **The WhatsApp Bridge volume is not optional.** Without `/evolution/instances`, every
 > deploy unpairs every WhatsApp account and forces a fresh QR scan on each one.
 >
 > Attach it in the service's settings. Railway rejects a `VOLUME` instruction in a
@@ -49,9 +50,9 @@ Set these explicitly so nothing depends on Railway's default:
 
 | Service | Variable |
 |---|---|
-| evolution | `SERVER_PORT=8080` (Evolution reads this, not `PORT`) |
-| telegram-bridge | `TELEGRAM_BRIDGE_PORT=8095` (it follows `PORT` only when this is unset) |
-| web | nothing — it is the public service, let Railway assign it |
+| WhatsApp Bridge | `SERVER_PORT=8080` (Evolution reads this, not `PORT`) |
+| Telegram Bridge | `TELEGRAM_BRIDGE_PORT=8095` (it follows `PORT` only when this is unset) |
+| Automata MCP | nothing — it is the public service, let Railway assign it |
 
 Then the internal URLs below match, and each service's target port matches the
 table above.
@@ -61,11 +62,11 @@ table above.
 Use Railway's variable references (`${{Service.VAR}}`) so a rotated secret
 propagates instead of drifting out of sync.
 
-**evolution** *(WhatsApp only)*
+**WhatsApp Bridge** *(WhatsApp only)*
 
 ```
 SERVER_PORT=8080
-SERVER_URL=https://<evolution-domain>
+SERVER_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}
 AUTHENTICATION_API_KEY=<openssl rand -hex 16>
 AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES=true
 DEL_INSTANCE=false
@@ -90,11 +91,12 @@ WEBHOOK_GLOBAL_ENABLED=false
 TELEMETRY_ENABLED=false
 ```
 
-**The image is our Evolution fork**, `evolution-api-reforged`
-([repo](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged)),
-not stock `evoapicloud/evolution-api`. Pin it by digest. The one this release is
+**The image is our Evolution fork**, `automata-whatsapp-server`
+([repo](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server),
+formerly `evolution-api-reforged`; images up to 3.6.10 are published under both
+names, same digests), not stock `evoapicloud/evolution-api`. Pin it by digest. The one this release is
 tested with is
-`ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.6.3@sha256:21ff286a69e2445718d1d7b4111e5c1e889644d5efd8299422a1489d71f3b79a`,
+`ghcr.io/operational-intelligence-inc/automata-whatsapp-server:3.6.13@sha256:b03efcb182c83c9493bd346542575487d5ea2c95466f3310584ec2cc3f1e88c8`,
 the same reference as `docker-compose.yml`. The fork **refuses to start** when
 `AUTHENTICATION_API_KEY` is empty or one of the example values published in
 Evolution's docs (`429683C4C977415CAAFCCE10F7D57E11`, `BQYHJGJHJ`), and warns
@@ -128,7 +130,7 @@ refreshed for `DATABASE_SAVE_IS_ON_WHATSAPP_DAYS` are never read, and since fork
 server-wide (no column names the connection), so deleting a connection or an
 account leaves its rows; see [billing.md](billing.md#data-deletion-requests).
 
-**telegram-bridge** *(Telegram only)*
+**Telegram Bridge** *(Telegram only)*
 
 ```
 TELEGRAM_BRIDGE_PORT=8095
@@ -144,7 +146,7 @@ deployment that does not need Telegram yet: the bridge runs without it and the
 app tells an admin what to set. Setting both redeploys the service on Railway,
 and Telegram is available from then on.
 
-The database URL is the same one Evolution uses; the bridge keeps to its own
+The database URL is the same one the WhatsApp Bridge uses; the bridge keeps to its own
 `telegram` schema — see [Where the data lives](telegram.md#where-the-data-lives). The backfill variables in
 `.env.example` are optional. **Keep this service at one replica and leave
 `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS` unset (it defaults to 0)** — see [One bridge process at a time](telegram.md#one-bridge-process-at-a-time). Losing `TELEGRAM_SESSION_ENCRYPTION_KEY` unlinks every
@@ -155,11 +157,11 @@ to about three quarters of it, so Node stops with a heap error in the log rather
 than the container being killed without one. The bridge bounds its own backlog
 (see [What syncs](telegram.md#what-syncs)); this is the back-stop.
 
-**web** — internal addresses for the backends, public URLs for anything a user sees:
+**Automata MCP** — internal addresses for the backends, public URLs for anything a user sees:
 
 ```
 NUXT_DATABASE_URL=${{Postgres.DATABASE_URL}}
-NUXT_PUBLIC_APP_URL=https://<web-domain>
+NUXT_PUBLIC_APP_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}   # or your custom domain
 
 # Mail. Optional — with NUXT_SMTP_HOST empty, alerts and invitation emails are
 # computed and not delivered, email verification is off and "Forgot password?"
@@ -171,21 +173,34 @@ NUXT_SMTP_PASSWORD=<password>
 NUXT_SMTP_TLS=false          # false = STARTTLS on 587; true = implicit TLS on 465
 NUXT_MAIL_FROM=<a from address the provider will accept>
 NUXT_MAIL_FROM_NAME=Automata MCP
-NUXT_OPS_ALERT_EMAIL=<your address>   # optional; reconnect loops and stuck sessions on this Evolution (alerts.md)
+# Optional backup SMTP server, tried when the one above fails (Resend:
+# smtp.resend.com, 465 + TLS true, username "resend", password = API key).
+# NUXT_MAIL_FROM_FALLBACK defaults to NUXT_MAIL_FROM.
+NUXT_SMTP_FALLBACK_HOST=
+NUXT_SMTP_FALLBACK_PORT=465
+NUXT_SMTP_FALLBACK_USERNAME=
+NUXT_SMTP_FALLBACK_PASSWORD=
+NUXT_SMTP_FALLBACK_TLS=true
+NUXT_OPS_ALERT_EMAIL=<your address>   # optional; reconnect loops and stuck sessions on the WhatsApp Bridge (alerts.md)
 NUXT_PUBLIC_STATUS_NOTE=               # optional; banner on every page while set (outages, maintenance). Plain text; saving it redeploys
 
-# Checked on both Evolution's and the Telegram bridge's webhooks
+# Checked on both bridges' webhooks
 NUXT_WEBHOOK_SECRET=<openssl rand -hex 32>
 
+# Encrypts synced mail at rest; email connections don't sync without it.
+# Make it a shared variable (ENCRYPTION_MASTER_KEY) and reference it here — the
+# two bridges read the same key in later releases. encryption.md.
+NUXT_ENCRYPTION_MASTER_KEY=${{shared.ENCRYPTION_MASTER_KEY}}   # openssl rand -base64 32
+
 # WhatsApp only
-NUXT_EVOLUTION_URL=http://evolution.railway.internal:8080    # matches SERVER_PORT above
-NUXT_EVOLUTION_ADMIN_KEY=${{evolution.AUTHENTICATION_API_KEY}}
+NUXT_EVOLUTION_URL=http://${{"WhatsApp Bridge".RAILWAY_PRIVATE_DOMAIN}}:8080    # matches SERVER_PORT above
+NUXT_EVOLUTION_ADMIN_KEY=${{"WhatsApp Bridge".AUTHENTICATION_API_KEY}}
 NUXT_EVOLUTION_DATABASE_URL=${{Postgres.DATABASE_URL}}
-NUXT_WEBHOOK_URL=https://<web-domain>/api/webhook/evolution
+NUXT_WEBHOOK_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}/api/webhook/evolution
 
 # Telegram only
-NUXT_TELEGRAM_URL=http://<telegram-bridge-service>.railway.internal:8095   # matches TELEGRAM_BRIDGE_PORT
-NUXT_TELEGRAM_ADMIN_KEY=${{telegram-bridge.TELEGRAM_BRIDGE_ADMIN_KEY}}
+NUXT_TELEGRAM_URL=http://${{"Telegram Bridge".RAILWAY_PRIVATE_DOMAIN}}:8095   # matches TELEGRAM_BRIDGE_PORT
+NUXT_TELEGRAM_ADMIN_KEY=${{"Telegram Bridge".TELEGRAM_BRIDGE_ADMIN_KEY}}
 NUXT_TELEGRAM_DATABASE_URL=${{Postgres.DATABASE_URL}}
 ```
 
@@ -198,12 +213,16 @@ migrates its own `app` schema at boot, beside Evolution's tables and the bridge'
 user-supplied connection that resolves to it.
 
 `NUXT_PUBLIC_APP_URL` is what connector URLs are built from. Get it wrong and
-every token you hand out points at the wrong host.
+every token you hand out points at the wrong host. Its origin is also the OAuth
+issuer, so AI apps sign in only through URLs on that exact host: with a custom
+domain, set it to the custom domain and never hand out the
+`*.up.railway.app` one. `NUXT_OAUTH=off` turns sign-in off; see
+[OAuth sign-in](self-hosting.md#oauth-sign-in).
 
 `NUXT_EVOLUTION_ADMIN_KEY` is the most sensitive value in the deployment: it can
 create, read and delete every user's WhatsApp connection.
 
-`NUXT_EVOLUTION_DATABASE_URL` points at the same Postgres service Evolution uses.
+`NUXT_EVOLUTION_DATABASE_URL` points at the same Postgres service the WhatsApp Bridge uses.
 The owner's URL is fine — the app only sends its own parameterised SELECTs there,
 in sessions opened read-only. To narrow it to a SELECT-only role instead, create
 `wamcp_search` from [Reading and searching messages](whatsapp.md#reading-and-searching-messages) and use its URL here.
@@ -214,7 +233,7 @@ Evolution sends custom headers on. That is also why `WEBHOOK_GLOBAL_ENABLED` is
 off above — the global webhook sends none, so with a secret set every global
 delivery would 401, which Evolution treats as non-retryable and drops.
 
-**Keep the web service at one replica.** The five-minute connection sweep runs
+**Keep Automata MCP at one replica.** The five-minute connection sweep runs
 in-process, so a second replica means a second sweep and duplicate alert emails.
 
 **Leave `NUXT_ALLOW_PRIVATE_TARGETS` unset.** It defaults to off, which is right
@@ -222,7 +241,7 @@ for any deployment more than one person uses — see [Database connections](post
 
 **Sign-up is invite-only unless you say otherwise.** With `NUXT_SIGNUP` unset,
 the first account on the new database gets through and everyone after joins by
-invitation. Set `NUXT_SIGNUP_CODE` on the web service to let holders of that
+invitation. Set `NUXT_SIGNUP_CODE` on Automata MCP to let holders of that
 code create their own organization; it is then required for the first account
 too. `NUXT_SIGNUP=open` lets anyone who finds the domain sign up. See
 [Who can sign up](self-hosting.md#who-can-sign-up). Once SMTP is configured,
@@ -231,10 +250,10 @@ new signups and address changes are verified by email — see
 
 ## First run
 
-Nothing to do. The web service creates its schema in Postgres on first boot —
+Nothing to do. Automata MCP creates its schema in Postgres on first boot —
 look for `[app-db] applied migrations` in its logs.
 
-Then open the web service's domain and sign up. The first account becomes
+Then open Automata MCP's domain and sign up. The first account becomes
 the admin; invite everyone else from the Organization page.
 
 ## Postgres sizing
@@ -260,14 +279,15 @@ To undo one, run `ALTER SYSTEM RESET <name>;` and restart.
 - **`effective_cache_size` 6 GB** is a hint to the planner and allocates
   nothing.
 - **`max_connections` 150, not 100.** Count the connection budget before you
-  lower it or add a pool. Each process's pool ceiling: web 19 (app 10, Evolution
-  reads 3 + 2 + 1 for background counts, Telegram reads 3), Telegram bridge 11 (10 + 1 for its lock
-  connection), cloud 5. Evolution sets no `connection_limit`, so Prisma uses its
-  default of `2 × vCPU + 1`. Add each Postgres connection pointed at this
+  lower it or add a pool. Each process's pool ceiling: Automata MCP 19 (app 10,
+  WhatsApp reads 3 + 2 + 1 for background counts, Telegram reads 3), Telegram
+  Bridge 11 (10 + 1 for its lock connection), cloud 5. The WhatsApp Bridge takes
+  `connection_limit` from `DATABASE_CONNECTION_URI` (the template sets 10);
+  without one, Prisma uses its default of `2 × vCPU + 1`. Add each Postgres connection pointed at this
   database (up to 3 each), double the ceiling of whichever service is mid-deploy,
   and multiply by replicas. Postgres also keeps 3 slots back for superusers.
   `SELECT usename, application_name, count(*) FROM pg_stat_activity GROUP BY 1, 2`
-  shows the live split. Evolution's connections are the ones with no
+  shows the live split. The WhatsApp Bridge's connections are the ones with no
   `application_name`.
 - **`work_mem` stays at 16 MB.** The temp files written to disk come from full
   scans of `"Message"`. Raising it would only let those scans use more memory.
@@ -283,11 +303,11 @@ Production has no limit, by choice.
 
 ## Notes
 
-- **Restart Evolution after restarting Postgres.** Evolution's writes fail while
+- **Restart the WhatsApp Bridge after restarting Postgres.** Its writes fail while
   Postgres is down, and that can leave a WhatsApp account's session stuck: it
   reads connected, but nothing is sent or received (see
   [whatsapp.md](whatsapp.md) "Stuck with the socket dead"). Restarting the
-  Evolution service once Postgres is back reconnects every account without a
+  WhatsApp Bridge once Postgres is back reconnects every account without a
   QR scan. This includes restarts Railway makes itself and the one
   `shared_buffers` above needs.
 - **Do not ship a `.env`.** It is gitignored, and Railway variables replace it.

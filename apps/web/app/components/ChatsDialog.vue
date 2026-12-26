@@ -180,7 +180,11 @@ function confirmWarning() {
  * anything arrived meanwhile.
  */
 const loadingMore = ref(new Set<string>())
-/** The chat under the pointer, so its row and its history row highlight together. */
+/**
+ * The chat under the pointer, so its row and its history row highlight
+ * together. Set only for a chat that has a history row: a single row highlights
+ * in CSS, and setting this re-renders the whole table.
+ */
 const hovered = ref<string>()
 const { run } = useApiAction()
 
@@ -347,7 +351,7 @@ function formatLastActivity(chat: ScopedChat): string {
                 -->
                 <TableRow
                   :class="[historyLine(chat) && 'border-b-0', hovered === chat.jid && 'bg-muted/50']"
-                  @mouseenter="hovered = chat.jid"
+                  @mouseenter="hovered = historyLine(chat) ? chat.jid : undefined"
                   @mouseleave="hovered = undefined"
                 >
                   <TableCell class="max-w-[18rem]">
@@ -394,7 +398,7 @@ function formatLastActivity(chat: ScopedChat): string {
                         v-if="!chat.number && chat.phoneNumber"
                         :title="(chat.jids?.length ?? 0) > 1
                           ? 'WhatsApp stored this person\'s messages under two ids, their privacy alias (LID) and their phone number. Both are shown here as one conversation.'
-                          : 'This chat is addressed by a WhatsApp privacy alias (LID). WhatsApp revealed this number on a message in it.'"
+                          : 'This chat is addressed by a WhatsApp privacy alias (LID). WhatsApp revealed this number to this account.'"
                       >
                         +{{ chat.phoneNumber }}
                         <span class="text-xs text-muted-foreground">{{ (chat.jids?.length ?? 0) > 1 ? '2 ids' : 'via LID' }}</span>
@@ -424,7 +428,7 @@ function formatLastActivity(chat: ScopedChat): string {
                   <!-- pl lines the text up under the name, past the avatar. -->
                   <TableCell colspan="4" class="pt-0 pl-[3.25rem] text-xs whitespace-normal text-muted-foreground">
                     {{ historyLine(chat) }}
-                    <template v-if="chat.historyStopped === 'count'">
+                    <template v-if="chat.historyStopped === 'count' || chat.historyStopped === 'skipped'">
                       <button
                         v-if="moreHistory === 'load'"
                         type="button"
@@ -432,24 +436,10 @@ function formatLastActivity(chat: ScopedChat): string {
                         :disabled="loadingMore.has(chat.jid)"
                         @click="askToLoad(chat)"
                       >
-                        Load {{ perChat }} more
+                        {{ chat.historyStopped === 'skipped' ? 'Import history' : `Load ${perChat} more` }}
                       </button>
                       <UpgradeLink v-else-if="moreHistory === 'upgrade'">
-                        to load more.
-                      </UpgradeLink>
-                    </template>
-                    <template v-else-if="chat.historyStopped === 'skipped'">
-                      <button
-                        v-if="moreHistory === 'load'"
-                        type="button"
-                        class="cursor-pointer underline underline-offset-2 disabled:cursor-default disabled:opacity-50"
-                        :disabled="loadingMore.has(chat.jid)"
-                        @click="askToLoad(chat)"
-                      >
-                        Import history
-                      </button>
-                      <UpgradeLink v-else-if="moreHistory === 'upgrade'">
-                        to import this channel's history.
+                        {{ chat.historyStopped === 'skipped' ? 'to import this channel\'s history.' : 'to load more.' }}
                       </UpgradeLink>
                     </template>
                   </TableCell>

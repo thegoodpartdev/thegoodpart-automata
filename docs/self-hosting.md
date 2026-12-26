@@ -39,7 +39,7 @@ cut that short.
 | Web app | this release | `3000`, or `$PORT` — the only port to publish |
 | Postgres | 16 (Alpine 3.24's `postgresql16`) | loopback, port `5432` |
 | Redis | 8.2.9 | `127.0.0.1:6379` |
-| Evolution API | 3.6.3 ([evolution-api-reforged](https://github.com/Operational-Intelligence-Inc/evolution-api-reforged)) | `18080` |
+| Evolution API | 3.6.13 ([automata-whatsapp-server](https://github.com/Operational-Intelligence-Inc/automata-whatsapp-server)) | `18080` |
 | Telegram bridge | this release | `18095` |
 
 The image is built on Evolution's own image, so Evolution runs exactly as it
@@ -61,10 +61,12 @@ start and says so.
 
 **Back up the whole volume.** On first boot the container generates
 `POSTGRES_PASSWORD`, `WEBHOOK_SECRET`, `EVOLUTION_API_KEY`,
-`TELEGRAM_BRIDGE_ADMIN_KEY` and `TELEGRAM_SESSION_ENCRYPTION_KEY` into
-`/data/secrets`. Losing `TELEGRAM_SESSION_ENCRYPTION_KEY` unlinks every Telegram
-account; losing the volume loses everything, and every WhatsApp number needs its
-QR scanned again.
+`TELEGRAM_BRIDGE_ADMIN_KEY`, `TELEGRAM_SESSION_ENCRYPTION_KEY` and
+`ENCRYPTION_MASTER_KEY` into `/data/secrets`. Losing
+`TELEGRAM_SESSION_ENCRYPTION_KEY` unlinks every Telegram account; losing
+`ENCRYPTION_MASTER_KEY` makes synced mail unreadable until it is fetched again
+from the mail servers ([Encryption at rest](encryption.md)); losing the volume
+loses everything, and every WhatsApp number needs its QR scanned again.
 
 An environment variable with one of those names overrides the stored file
 (which is left as it was). Set them only if you manage secrets elsewhere, keep
@@ -91,7 +93,10 @@ ignored. `PORT` is the one extra; it has no line there.
 | `ALLOW_PRIVATE_TARGETS` | `true` lets connections reach private and loopback addresses — see below |
 | `SIGNUP`, `SIGNUP_CODE` | who can create an account — see [Who can sign up](#who-can-sign-up) |
 | `EMAIL_VERIFICATION` | `auto` / `required` / `off` — see [Email verification](#email-verification) |
+| `OAUTH` | `off` turns off sign-in for AI apps — see [OAuth sign-in](#oauth-sign-in) |
 | `MCP_RATE_TOKEN_PER_MINUTE`, `MCP_RATE_ORG_PER_MINUTE`, `MCP_RATE_EXPENSIVE_PER_MINUTE`, `REDIS_URL` | [MCP rate limits](#mcp-rate-limits) and where their counts live |
+| `ENCRYPTION_MASTER_KEY`, `ENCRYPTION_PREVIOUS_KEYS` | replace the generated key in `/data/secrets`, or rotate it — see [Encryption at rest](encryption.md#rotating-the-key) |
+| `MEDIA_MAX_BYTES`, `MEDIA_INLINE_MAX_BYTES`, `MEDIA_URL_SECRET` | media download limits and the signing secret for download links — see `.env.example` |
 | `PORT` | the web app's port inside the container (default 3000) |
 
 `ALLOW_PRIVATE_TARGETS=true` (or `NUXT_ALLOW_PRIVATE_TARGETS=true`) reaches
@@ -115,7 +120,8 @@ promoted; `:beta` gets each one as soon as it is published, for anyone who wants
 to try it early. See [Releases](releases.md).
 
 **From a release that ran stock Evolution 2.3.7** (both this image and Compose
-now run our fork, `evolution-api-reforged`): at its first start the fork
+now run our fork, `automata-whatsapp-server`, formerly
+`evolution-api-reforged`): at its first start the fork
 deduplicates `"Message"` and adds a unique index, blocking writes to the table
 until it's done. With more than a few hundred thousand messages, build the index
 first, with the old release still running: see [WhatsApp](whatsapp.md) "Moving
@@ -136,9 +142,13 @@ entirely. The single container always runs all of them.
 ```bash
 git clone https://github.com/ju-li/automata-mcp.git && cd automata-mcp
 cp .env.selfhost.example .env
-for k in POSTGRES_PASSWORD WEBHOOK_SECRET EVOLUTION_API_KEY TELEGRAM_BRIDGE_ADMIN_KEY TELEGRAM_SESSION_ENCRYPTION_KEY; do
+for k in POSTGRES_PASSWORD WEBHOOK_SECRET EVOLUTION_API_KEY TELEGRAM_BRIDGE_ADMIN_KEY TELEGRAM_SESSION_ENCRYPTION_KEY ENCRYPTION_MASTER_KEY; do
   echo "$k=$(openssl rand -hex 32)"; done >> .env
 ```
+
+Upgrading an install from before encrypted mail: add `ENCRYPTION_MASTER_KEY`
+(`echo "ENCRYPTION_MASTER_KEY=$(openssl rand -hex 32)" >> .env`). Without it
+email connections stop syncing; see [Encryption at rest](encryption.md).
 
 Set `NUXT_PUBLIC_APP_URL` in `.env` to the address people will open — it is
 what every connector URL is built from. Then pick what to run:
@@ -176,7 +186,7 @@ on.
 | `web` | `ghcr.io/ju-li/automata-mcp-web:1` | — | `WEB_PORT` → 3000 |
 | `postgres` | `postgres:16.15-alpine` | — | no |
 | `redis` | `redis:8.2.9-alpine` | `whatsapp` | no |
-| `evolution` | `ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.6.3` (digest-pinned) | `whatsapp` | no |
+| `evolution` | `ghcr.io/operational-intelligence-inc/automata-whatsapp-server:3.6.13` (digest-pinned) | `whatsapp` | no |
 | `telegram-bridge` | `ghcr.io/ju-li/automata-mcp-telegram-bridge:1` | `telegram` | no |
 
 Only the web app is published. Everything else, including the webhooks
@@ -234,10 +244,11 @@ on a self-hosted install offers update mail — breaking changes and security
 advisories only, no marketing. Nothing leaves your install unless the admin
 submits an address there; it is then posted with the install's version to
 `https://billing.getautomata.app/self-host/updates`. Set
-`NUXT_SELF_HOST_UPDATES_URL=off` to hide the offer. Invited members and
-accounts that existed before this release never see the setup, and it is offered
-only until a connector is picked: someone who leaves part-way comes back to the
-ordinary screens.
+`NUXT_SELF_HOST_UPDATES_URL=off` to hide the offer. Invited members never see
+the setup. An admin whose organization has no connection is always sent to it
+instead of the bare create page; once a connection exists, someone who leaves
+part-way comes back to the ordinary screens. The update-mail offer is made only
+to the admin whose signup created the organization.
 
 **`ALLOW_PRIVATE_TARGETS=true` with `SIGNUP=open` is the risky
 combination**, with Compose and the single container alike. Any stranger who
@@ -311,6 +322,40 @@ COMMIT;
 
 Check who is asking before you do this, and send the password to them over a
 channel you trust.
+
+## OAuth sign-in
+
+AI apps that support it — Claude, ChatGPT, Grok, Cursor, Claude Code, Codex —
+connect by **signing in** instead of pasting a token: the user adds the
+connection's URL (`https://<app>/mcp/<connection id>`) as a custom connector,
+approves on a consent page in this app, and the client keeps a one-hour access
+token it refreshes itself. Each sign-in is a row in the connection's
+**Connect your AI** list, revoked like a token. Connector tokens keep working
+alongside it.
+
+It is **on whenever `NUXT_PUBLIC_APP_URL` is an `https://` address** (or
+`http://localhost`); that address's origin is the OAuth issuer. Two things
+follow:
+
+- **Clients must use URLs on that exact host.** A client checks that the server
+  it signed in for is the one it called, so a connector added at another
+  address for the same app — a Railway `*.up.railway.app` domain behind your
+  custom domain, say — fails to sign in. Hand out URLs from the app, which
+  builds them from `NUXT_PUBLIC_APP_URL`.
+- **Changing the address means adding the connectors again.** Every app was
+  set up with a URL on the old host and signed in to the old issuer.
+
+`OAUTH=off` (`NUXT_OAUTH=off` on Railway or with your own compose file) turns it
+off: the sign-in routes answer 404, access tokens already issued stop working,
+and the connect steps show token steps only. Any value other than `on` or `off`
+is read as off and logged. A plain `http://` address on a LAN can't be an
+issuer, so sign-in stays off there, with one line in the log.
+
+The consent page fetches the metadata document of the app asking (ChatGPT,
+Claude and Codex publish one at an `https://` URL) from the public internet,
+never from a private address, even with `ALLOW_PRIVATE_TARGETS`. Apps that
+register themselves (Cursor) need no fetch. Nothing here needs SMTP; with it,
+the person an app connects for is emailed each time one does.
 
 ## ⚠️ WhatsApp pairing burns a real phone number
 
@@ -402,14 +447,16 @@ has.
 | `instance_assignments` | "may use, not manage" grants to members |
 | `invitations` | SHA-256 of the invitation code, address, role, expiry |
 | `invitation_instances` | connections pre-assigned to a pending member invitation, turned into assignments when it is accepted |
-| `mcp_tokens` | SHA-256 of the connector token, holder, scope, expiry, `last_used_at` |
+| `mcp_tokens` | SHA-256 of the connector token, holder, scope, expiry, `last_used_at`; a row with `oauth_client_id` set is an AI app's sign-in (a grant) |
+| `oauth_clients`, `oauth_codes`, `oauth_tokens` | [OAuth sign-in](#oauth-sign-in): the AI apps seen, single-use authorization codes, and access and refresh tokens — every code and token as SHA-256 only |
+| `send_uploads` | one-file upload links from `create-upload-link` — SHA-256 of the link's secret, expiry (15 minutes); the bytes are cleared once a send claims them |
 | `mcp_token_clients`, `mcp_tool_calls` | which MCP clients used each token, and the Telemetry tool-call history (kept 30 days) |
 | `whatsapp_groups`, `whatsapp_group_scans` | WhatsApp group names and sizes from slow, one-group-at-a-time lookups, and when each account last ran them — see [WhatsApp](whatsapp.md) |
 | `totp_credentials`, `webauthn_credentials`, `recovery_codes`, `mfa_challenges` | second sign-in factors — see [Two-factor authentication](two-factor.md) |
 | `email_verifications` | signups and address changes waiting to be confirmed — see [Email verification](#email-verification) |
 | `password_resets` | password resets waiting to be used — SHA-256 of the link and of the code, attempts, expiry (30 minutes); one per account — see [Password reset](#password-reset) |
-| `mail_sync_state`, `mail_folders`, `mail_messages` | synced IMAP headers, never bodies — see [Email (IMAP) connections](imap.md) |
-| `hosted_events`, `entitlement_defaults` | the hosted offering only; empty on a self-hosted deployment — see [billing.md](billing.md) |
+| `mail_sync_state`, `mail_folders`, `mail_messages` | synced IMAP headers, encrypted, never bodies — see [Email (IMAP) connections](imap.md) |
+| `hosted_events`, `entitlement_defaults`, `mcp_weekly_usage` | the hosted offering only; empty on a self-hosted deployment — see [billing.md](billing.md) |
 
 An `instances` row carries, by kind:
 

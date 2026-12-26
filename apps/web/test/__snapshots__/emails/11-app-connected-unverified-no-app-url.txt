@@ -1,0 +1,23 @@
+Subject: Cursor (www.cursor.com) can now use Sales WhatsApp
+Preview: If this wasn’t you, revoke its access on the connection’s page.
+
+NEW CONNECTION
+
+An app signed in to Sales WhatsApp.
+
+You approved Cursor (www.cursor.com) to use Sales WhatsApp through your account. It can do what the approved token allows until you revoke it.
+
+When: 7 Nov 2026, 22:02 UTC
+
+App: Cursor (www.cursor.com)
+
+This app registered itself, so its name is only what it says about itself.
+
+Open the connection in Automata and look under Connector tokens to review or revoke it.
+
+---
+
+Didn’t do this? Revoke the token on the connection’s page and change your password: someone signed in to Automata as you.
+
+--
+You’re getting this because an app was connected to Sales WhatsApp in your organization on Automata with your account.

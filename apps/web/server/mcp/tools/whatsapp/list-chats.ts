@@ -34,7 +34,7 @@ export default defineKindTool({
     + '`jid` needed by read-messages and send-text-message. `number` is present only '
     + 'for chats addressed by phone number: a jid ending in `@lid` is a WhatsApp '
     + 'privacy alias whose digits are not a phone number. A `@lid` chat carries `phoneNumber` only '
-    + 'when WhatsApp has revealed the number behind it on a live message; its absence means the '
+    + 'when WhatsApp has revealed the number behind it to this account; its absence means the '
     + 'number is unknown to this connector, not that the person has none. Even when present, '
     + 'reply by the chat\'s `jid`, never by `phoneNumber`. A person WhatsApp stored under both a '
     + '`@lid` and their phone number is listed once, under the `@lid`, with both ids in `jids`; '

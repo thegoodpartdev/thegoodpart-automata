@@ -39,35 +39,44 @@ until you do.
 apps/web/                    Nuxt 4 + TypeScript. Own Dockerfile, built from the repo root.
   app/pages/                 index, login, signup, verify-email, forgot-password,
                              reset-password, team, welcome, profile, billing,
-                             no-organization, invite/[code], instances/{index,new,[id]}
+                             no-organization, invite/[code], instances/{index,new,[id]},
+                             oauth/authorize (the consent screen for AI apps)
   app/components/            app components + ui/ (shadcn-vue)
   app/composables/           session, organization, connection state, token scope,
                              table paging, API actions
   modules/                   local Nuxt modules (registers /mcp/:token)
   shared/                    types used by both the app and the server
   public/email/              the account emails' header logo
-  test/                      account-email snapshots and rules (`pnpm test:emails`)
+  test/                      node --test checks, one `pnpm test:*` script each (see Scripts)
   server/api/                auth (incl. two-factor and email verification), org,
                              invites, instances, tokens, billing, onboarding,
-                             hosted flag, Telegram readiness, Evolution and
-                             Telegram webhooks
-  server/middleware/         request body cap (00-body-limit.ts), session cookie
+                             OAuth consent, hosted flag, Telegram readiness,
+                             Evolution and Telegram webhooks
+  server/routes/             OAuth token/register/revoke endpoints and their
+                             .well-known/ metadata, media links (mcp-media/),
+                             upload links (mcp-upload/)
+  server/middleware/         request body cap (00-body-limit.ts), CORS for the
+                             OAuth endpoints (01-oauth-cors.ts), session cookie
   server/emails/             account-email templates (HTML + plain text)
   server/mcp/index.ts        MCP handler + auth middleware
-  server/mcp/tools/<group>/  one file per tool: whatsapp/, telegram/, sql/, imap/
+  server/mcp/tools/<group>/  one file per tool: whatsapp/, telegram/, uploads/, sql/, imap/
   server/plugins/            app database, token redaction, per-kind instructions,
                              Evolution and Telegram database, cloud, email
-                             verification and Redis startup checks, hosted usage
-                             rollups
+                             verification, encryption key, media URL and Redis
+                             startup checks, hosted usage rollups
   server/tasks/              scheduled: alert sweep, webhook re-registration,
-                             IMAP sync, unpaired WhatsApp reaper, tool-call pruning
+                             IMAP sync, unpaired WhatsApp reaper, tool-call,
+                             upload-link and OAuth pruning
   server/db/migrations.ts    the app schema, applied at boot
   server/utils/              app database, auth, organizations, invitations, instances,
                              tokens, Evolution and Telegram clients and message
                              databases, mentions, alerts, mailer, outbound host
                              guard, keyed handle cache, row serialisation, SQL
                              engine seam, Postgres pool / plan guard / runner / catalog,
-                             IMAP client / sync / reads, two-factor (TOTP, WebAuthn),
+                             IMAP client / sync / reads / body-search probe,
+                             content encryption (message-crypto, content-keys),
+                             OAuth (issuer, clients, consent, grants, rules),
+                             pinned outbound fetch, two-factor (TOTP, WebAuthn),
                              email verification, password reset, cloud client,
                              entitlements, request deadlines, body and search caps,
                              MCP client and tool-call (Telemetry) recording
@@ -95,7 +104,9 @@ pnpm services:up              # postgres only — enough for database connection
 ```
 
 Nothing in `.env` has to be filled in for that to come up: the defaults for
-`POSTGRES_*` and `NUXT_DATABASE_URL` agree with each other. If you want WhatsApp
+`POSTGRES_*` and `NUXT_DATABASE_URL` agree with each other. Email (IMAP)
+connections also need `NUXT_ENCRYPTION_MASTER_KEY` (`openssl rand -hex 32`);
+without it they never sync — see [Encryption at rest](encryption.md). If you want WhatsApp
 connections as well:
 
 ```bash
@@ -134,8 +145,9 @@ There is no `predev` hook — bring the services up yourself.
 | `pnpm dev` | Nuxt dev server on the host |
 | `pnpm build` / `pnpm preview` | production build / serve it |
 | `pnpm generate` | `nuxt generate` |
-| `pnpm typecheck` | `nuxt typecheck` across app + server — with `bridge:typecheck`, `cloud:typecheck` and `test:emails`, the only local checks; there is no test framework |
+| `pnpm typecheck` | `nuxt typecheck` across app + server — with `bridge:typecheck`, `cloud:typecheck` and every `pnpm test:*` script, the only local checks; there is no test framework |
 | `pnpm test:emails` | the account-email templates against their snapshots in `apps/web/test/__snapshots__/emails/` (Node's built-in runner); `UPDATE_SNAPSHOTS=1` accepts a deliberate change |
+| `pnpm test:*` | the other checks — one per small module without app imports (rate limit, SQL guard, OAuth rules, content encryption vectors, …), each on Node's built-in runner; the full list is in the root `package.json` and in `CLAUDE.md` |
 | `pnpm services:up` | Postgres only |
 | `pnpm services:up:whatsapp` | + Evolution and Redis |
 | `pnpm services:up:telegram` | + the Telegram bridge |
@@ -239,11 +251,11 @@ back to the browser session.**
 
 | | Web UI | MCP |
 |---|---|---|
-| Credential | Session cookie (`automata_session`, `httpOnly`) | `Authorization: Bearer <token>`, or `/mcp/<token>` |
+| Credential | Session cookie (`automata_session`, `httpOnly`) | `Authorization: Bearer` with a connector token (`wamcp_`) or an OAuth access token (`amcp_at_`, header only), or `/mcp/<wamcp_ token>` |
 | Resolved by | `server/middleware/session.ts` → `server/utils/session.ts` | `server/mcp/index.ts` → `server/utils/mcp-auth.ts` |
 | Context key | `event.context.user` | `event.context.mcpAuth` |
 | Backend client | `evolutionClientForInstance(instance)` / `withPg(instance, fn)` | `useEvolutionClient()` / `withPg(instance, fn)` |
-| On failure | 401 JSON | **401 + `WWW-Authenticate`** — never 200 |
+| On failure | 401 JSON | **401 + `WWW-Authenticate`** (with `resource_metadata` while OAuth is on) — never 200 |
 
 `server/middleware/session.ts` returns early on `/mcp`, so cookies are never even
 parsed there. The cookie is 32 random bytes; `app.sessions` stores only its
@@ -258,6 +270,19 @@ SHA-256 hash is stored, in `app.mcp_tokens`, alongside
 connection — which holds that connection's credentials server-side: an Evolution
 token for WhatsApp, a bridge session key for Telegram, a connection string for
 Postgres, a mailbox username and app password for IMAP.
+
+**OAuth sign-in** (#413, `server/utils/oauth*.ts`, on whenever
+`NUXT_PUBLIC_APP_URL` is https or loopback http; `NUXT_OAUTH=off` turns it off)
+makes the app its own authorization server. A sign-in approved on the consent
+page (`/oauth/authorize`, a session page) is an `app.mcp_tokens` row with
+`oauth_client_id` set, so scope, limits and revocation work as for a connector
+token. The client holds an access token (`amcp_at_`, 1 h) and a refresh token
+(`amcp_rt_`, 30 days, rotated on use), stored only as SHA-256 in
+`app.oauth_tokens`. `/oauth/token`, `/oauth/register`, `/oauth/revoke` and
+`/.well-known/*` never read the cookie. Locally, run with
+`NUXT_PUBLIC_APP_URL=http://localhost:3000` and add
+`http://localhost:3000/mcp/<connection id>` in Claude Code, Codex or the MCP
+Inspector to sign in.
 
 **This deployment's Evolution global key never reaches a user record.** It is
 used only to create and delete instances on this deployment's server

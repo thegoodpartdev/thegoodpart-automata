@@ -1,4 +1,6 @@
 import { z } from 'zod'
+// Explicit, not auto-imported: read at module top level (the TDZ rule).
+import { whatsappRecipientSchema } from '~~/server/utils/chat-jid'
 
 /**
  * Deprecated alias of `send-whatsapp-media` (#314), kept because tokens store
@@ -35,11 +37,7 @@ export default defineKindTool({
     openWorldHint: true,
   },
   inputSchema: {
-    number: z.string().min(1).describe(
-      'Recipient: a chat\'s full jid exactly as list-chats or read-messages return it, or, for '
-      + 'someone with no existing chat, a phone number in international format — country code '
-      + 'included, digits only, e.g. 5511999999999',
-    ),
+    number: whatsappRecipientSchema,
     ...sendImageInputSchema,
     caption: z.string().max(4096).optional().describe('Text shown under the image'),
   },
@@ -51,6 +49,6 @@ export default defineKindTool({
 
     const image = await loadSendImage({ imageUrl, imageBase64, uploadId })
     const result = await sendWhatsappFile(number, image, captionWithDisclaimer(caption, sendDisclaimer))
-    return sendResult(result, { disclaimerAppended: sendDisclaimer })
+    return sendResult(result, sendDisclaimer)
   },
 })

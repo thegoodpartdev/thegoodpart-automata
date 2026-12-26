@@ -25,6 +25,8 @@ export const WEBHOOK_BODY_LIMIT = 256 * 1024
  * characters of body (up to 6 bytes each once JSON-escaped), `run-query` 20 000.
  */
 export const MCP_BODY_LIMIT = 2 * 1024 * 1024
+/** OAuth token, registration and revocation: a few form fields or a short JSON document. */
+export const OAUTH_BODY_LIMIT = 16 * 1024
 
 const RawBodySymbol = Symbol.for('h3RawBody')
 const PAYLOAD_METHODS = new Set(['PATCH', 'POST', 'PUT', 'DELETE'])
@@ -33,6 +35,7 @@ const PAYLOAD_METHODS = new Set(['PATCH', 'POST', 'PUT', 'DELETE'])
 export function bodyLimitFor(path: string): number {
   const [pathname = ''] = path.split('?')
   if (pathname.startsWith('/api/webhook/')) return WEBHOOK_BODY_LIMIT
+  if (pathname.startsWith('/oauth/')) return OAUTH_BODY_LIMIT
   if (/^\/api\/instances\/[^/]+\/tokens\/?$/.test(pathname)) return SCOPE_BODY_LIMIT
   if (/^\/api\/tokens\/[^/]+\/?$/.test(pathname)) return SCOPE_BODY_LIMIT
   return API_BODY_LIMIT

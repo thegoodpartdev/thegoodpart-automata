@@ -21,7 +21,7 @@ AUTOMATA_WEB_PORT=${PORT:-3000}
 
 # The secrets init-data generates. An environment variable of the same name wins
 # over the stored file, and is never written back to it.
-AUTOMATA_SECRET_NAMES="POSTGRES_PASSWORD WEBHOOK_SECRET EVOLUTION_API_KEY TELEGRAM_BRIDGE_ADMIN_KEY TELEGRAM_SESSION_ENCRYPTION_KEY"
+AUTOMATA_SECRET_NAMES="POSTGRES_PASSWORD WEBHOOK_SECRET EVOLUTION_API_KEY TELEGRAM_BRIDGE_ADMIN_KEY TELEGRAM_SESSION_ENCRYPTION_KEY ENCRYPTION_MASTER_KEY"
 
 automata_secret() {
   local name=$1
@@ -39,6 +39,7 @@ WEBHOOK_SECRET=$(automata_secret WEBHOOK_SECRET)
 EVOLUTION_API_KEY=$(automata_secret EVOLUTION_API_KEY)
 TELEGRAM_BRIDGE_ADMIN_KEY=$(automata_secret TELEGRAM_BRIDGE_ADMIN_KEY)
 TELEGRAM_SESSION_ENCRYPTION_KEY=$(automata_secret TELEGRAM_SESSION_ENCRYPTION_KEY)
+ENCRYPTION_MASTER_KEY=$(automata_secret ENCRYPTION_MASTER_KEY)
 
 # Literal 127.0.0.1, never `localhost`: net-guard resolves these URLs to the
 # addresses it refuses as this deployment's own backends, and localhost may
@@ -49,6 +50,10 @@ AUTOMATA_DATABASE_URL="postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:
 export NUXT_DATABASE_URL=$AUTOMATA_DATABASE_URL
 export NUXT_PUBLIC_APP_URL=${NUXT_PUBLIC_APP_URL:-http://localhost:$AUTOMATA_WEB_PORT}
 export NUXT_WEBHOOK_SECRET=$WEBHOOK_SECRET
+# Encrypts synced mail (docs/encryption.md). Losing /data/secrets with the
+# database still in place = mail resyncs from the mail servers.
+export NUXT_ENCRYPTION_MASTER_KEY=${NUXT_ENCRYPTION_MASTER_KEY:-$ENCRYPTION_MASTER_KEY}
+export NUXT_ENCRYPTION_PREVIOUS_KEYS=${NUXT_ENCRYPTION_PREVIOUS_KEYS:-${ENCRYPTION_PREVIOUS_KEYS:-}}
 
 export NUXT_EVOLUTION_URL=http://127.0.0.1:$AUTOMATA_EVOLUTION_PORT
 export NUXT_EVOLUTION_ADMIN_KEY=$EVOLUTION_API_KEY
@@ -81,6 +86,7 @@ export NUXT_REDIS_URL=${NUXT_REDIS_URL:-${REDIS_URL:-}}
 export NUXT_SIGNUP=${NUXT_SIGNUP:-${SIGNUP:-invite-only}}
 export NUXT_SIGNUP_CODE=${NUXT_SIGNUP_CODE:-${SIGNUP_CODE:-}}
 export NUXT_EMAIL_VERIFICATION=${NUXT_EMAIL_VERIFICATION:-${EMAIL_VERIFICATION:-auto}}
+export NUXT_OAUTH=${NUXT_OAUTH:-${OAUTH:-}}
 export NUXT_ALLOW_PRIVATE_TARGETS=${NUXT_ALLOW_PRIVATE_TARGETS:-${ALLOW_PRIVATE_TARGETS:-false}}
 
 # ── Evolution (mirrors the evolution service in docker-compose.yml) ──────────

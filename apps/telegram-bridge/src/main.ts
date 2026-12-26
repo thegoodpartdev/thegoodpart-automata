@@ -2,6 +2,7 @@ import { type BridgeConfig, loadConfig } from './config.ts'
 import { BRIDGE_SCHEMA, connect, ensureBridgeSchema, grantReader, migrate, searchIndexState, trigramIndexExists } from './db.ts'
 import { createBridgeServer } from './http.ts'
 import { describeError } from './http-error.ts'
+import { startLoopMonitor } from './loop-monitor.ts'
 import { SessionManager } from './sessions.ts'
 
 // Defence in depth: every request path catches its own rejections; one that
@@ -22,6 +23,9 @@ catch (error) {
   console.error((error as Error).message)
   process.exit(1)
 }
+
+// Before anything slow, so a stall during boot or catch-up is logged too.
+startLoopMonitor()
 
 const sql = connect(config.databaseUrl)
 

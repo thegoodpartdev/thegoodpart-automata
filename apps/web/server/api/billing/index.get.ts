@@ -25,10 +25,11 @@ export default defineEventHandler(async (event) => {
   const actor = await requireOrgAdmin(event)
 
   const sql = await appDb()
-  const [limits, usage, week, summary] = await Promise.all([
+  const [limits, usage, week, storage, summary] = await Promise.all([
     loadOrgLimits(sql, actor.org.id),
     orgUsage(sql, actor.org.id),
     weeklyToolCallsUsed(sql, actor.org.id),
+    orgStorage(actor.org.id),
     cloudFetch<CloudSummary>(`/orgs/${encodeURIComponent(actor.org.id)}/billing`).catch(() => undefined),
   ])
 
@@ -51,5 +52,9 @@ export default defineEventHandler(async (event) => {
         }
       : null,
     overLimit: overLimit(limits, usage),
+    // The organization's storage — only stored email text (#331) uses it so
+    // far, hence plain `storage`. Apart from `limits`: Pro has a cap too, and
+    // reaching it drops old text rather than refusing anything.
+    storage,
   }
 })

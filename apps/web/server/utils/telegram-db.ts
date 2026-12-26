@@ -81,8 +81,26 @@ export type TelegramMessage = {
   /** Set when the message was edited. The text is the current version; the original is not kept. */
   editedAt?: string
   text?: string
-  /** What kind of media the message carries, when it carries any; `text` is then its caption. */
+  /**
+   * What kind of media the message carries, when it carries any; `text` is then
+   * its caption. Telegram's own word, so `document` for a video or a voice note
+   * too: `mediaType` tells those apart.
+   */
   media?: string
+  /**
+   * What the file in `media` is, under the names `read-messages` uses. All of it
+   * is absent on a message synced before the bridge stored it, so absent never
+   * means "no file". `mediaType` is what `download-telegram-media` calls it.
+   */
+  mediaType?: string
+  mimetype?: string
+  fileName?: string
+  /** Bytes. */
+  fileSize?: number
+  durationSeconds?: number
+  /** Pixels, both or neither. */
+  width?: number
+  height?: number
   replyTo?: number
   topicId?: number
   forwardedFrom?: { chatId?: string, name?: string, date?: string }
@@ -215,6 +233,41 @@ async function fullTextSearchReady(key: string, query: SharedPool['query']): Pro
     if (ready) fullTextMissingReported.delete(key)
     return ready
   })
+}
+
+/** Keyed and built like `fullTextPresence`. */
+let mediaInfoPresence: ReturnType<typeof staleWhileFailing<boolean>> | undefined
+
+/**
+ * `m.media_info`, or NULL where the bridge's database has no such column yet:
+ * the app and the bridge deploy separately, and naming a missing column would
+ * fail every read until the bridge's migration `0012` ran. Checked per database,
+ * at most once a minute; a failed check keeps the last answer, or reads as
+ * "absent", which costs file details, never messages.
+ *
+ * Never from a deleted message: a file name is content, and a bridge from before
+ * the column leaves it behind when it deletes.
+ */
+async function mediaInfoColumn(key: string, query: SharedPool['query']): Promise<(sql: Sql) => PendingQuery<Row[]>> {
+  mediaInfoPresence ??= staleWhileFailing<boolean>({ ttlMs: 60_000, retryTtlMs: 60_000, empty: false })
+
+  const present = await mediaInfoPresence(key, async () => {
+    try {
+      const [row] = await query(sql => sql<Array<{ present: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_attribute a
+          WHERE a.attrelid = to_regclass('telegram.messages') AND a.attname = 'media_info' AND NOT a.attisdropped
+            AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')) AS present`)
+      return row?.present === true
+    }
+    catch (error) {
+      console.warn(`[telegram-db] could not check ${key} for media_info; reading without file details for now:`, error)
+      return undefined
+    }
+  })
+  return sql => present
+    ? sql`CASE WHEN m.deleted_at IS NULL THEN m.media_info END AS media_info`
+    : sql`NULL::jsonb AS media_info`
 }
 
 type TelegramSearchPlan = ReadonlyArray<{ term: string, kind: Exclude<TelegramTermKind, 'refuse'> }>
@@ -640,6 +693,7 @@ interface MessageDbRow {
   edit_date: Date | null
   text: string | null
   media_type: string | null
+  media_info: Record<string, unknown> | null
   reply_to_id: string | null
   topic_id: string | null
   fwd_from: { fromId?: string | null, fromName?: string | null, date?: string } | null
@@ -678,7 +732,7 @@ export async function listTelegramMessagesPage(
   newest?: { ts: number, id: string }
 }> {
   assertTelegramChatId(options.chatId)
-  const { query } = await telegramDbFor(instance)
+  const { query, dbKey } = await telegramDbFor(instance)
   const sessionId = sessionIdOf(instance)
   const since = parseDateBound(options.since, 'since')
   const until = parseDateBound(options.until, 'until')
@@ -698,12 +752,13 @@ export async function listTelegramMessagesPage(
   // rides on it — `COUNT(*) OVER ()` made Postgres read every row of the window
   // before returning any, and a 300k-message chat ran the whole page past the
   // statement timeout (production, Nov 2026).
+  const mediaInfo = await mediaInfoColumn(dbKey, query)
   const after = options.after
   const skip = after ? 0 : (options.page - 1) * options.limit
   const rows = await guarded('read messages', () => query(sql => sql<MessageDbRow[]>`
     SELECT m.chat_id::text AS chat_id, c.title AS chat_title,
            m.message_id::text AS message_id, m.sender_id::text AS sender_id, m.from_me, m.date, m.edit_date,
-           m.text, m.media_type, m.reply_to_id::text AS reply_to_id, m.topic_id::text AS topic_id,
+           m.text, m.media_type, ${mediaInfo(sql)}, m.reply_to_id::text AS reply_to_id, m.topic_id::text AS topic_id,
            m.fwd_from, m.service_action, m.grouped_id::text AS grouped_id, m.deleted_at,
            u.first_name, u.last_name, u.username AS user_username, sc.title AS sender_chat_title
     FROM telegram.messages m
@@ -839,6 +894,7 @@ export async function listTelegramAccountMessages(
   const terms = options.terms?.length ? options.terms : undefined
   const oldest = options.order === 'oldest'
   const plan = terms && await fullTextSearchReady(dbKey, query) ? telegramSearchPlan(terms, 'q') : undefined
+  const mediaInfo = await mediaInfoColumn(dbKey, query)
 
   // The ordered window (`messages_session_date`), then the service filter.
   const window = (sql: Sql) => sql`
@@ -856,7 +912,7 @@ export async function listTelegramAccountMessages(
   const columns = (sql: Sql) => sql`
     m.chat_id::text AS chat_id, c.title AS chat_title,
     m.message_id::text AS message_id, m.sender_id::text AS sender_id, m.from_me, m.date, m.edit_date,
-    m.text, m.media_type, m.reply_to_id::text AS reply_to_id, m.topic_id::text AS topic_id,
+    m.text, m.media_type, ${mediaInfo(sql)}, m.reply_to_id::text AS reply_to_id, m.topic_id::text AS topic_id,
     m.fwd_from, m.service_action, m.grouped_id::text AS grouped_id, m.deleted_at,
     u.first_name, u.last_name, u.username AS user_username, sc.title AS sender_chat_title`
   const names = (sql: Sql) => sql`
@@ -1005,6 +1061,7 @@ function toMessage(row: MessageDbRow): TelegramMessage {
     ...(row.edit_date && { editedAt: row.edit_date.toISOString() }),
     ...(row.text !== null && { text: row.text }),
     ...(row.media_type && { media: row.media_type }),
+    ...fileDetails(row.media_info),
     ...(row.reply_to_id && { replyTo: Number(row.reply_to_id) }),
     ...(row.topic_id && { topicId: Number(row.topic_id) }),
     ...(forward && {
@@ -1017,6 +1074,23 @@ function toMessage(row: MessageDbRow): TelegramMessage {
     ...(row.service_action && { service: row.service_action }),
     ...(row.grouped_id && { albumId: row.grouped_id }),
     ...(row.deleted_at && { deleted: true as const }),
+  }
+}
+
+/** The bridge's `storedMediaInfo`, under the names `read-messages` uses. */
+function fileDetails(info: Record<string, unknown> | null): Partial<TelegramMessage> {
+  if (!info) return {}
+  const mimetype = cleanMimeType(info.mimeType)
+  const fileName = cleanFileName(info.fileName)
+  const count = (value: unknown) => typeof value === 'number' && value > 0 ? value : undefined
+  const { size, duration, width, height } = { size: count(info.size), duration: count(info.duration), width: count(info.width), height: count(info.height) }
+  return {
+    ...(typeof info.mediaType === 'string' && { mediaType: info.mediaType }),
+    ...(mimetype !== 'application/octet-stream' && { mimetype }),
+    ...(fileName && { fileName }),
+    ...(size && { fileSize: size }),
+    ...(duration && { durationSeconds: duration }),
+    ...(width && height && { width, height }),
   }
 }
 

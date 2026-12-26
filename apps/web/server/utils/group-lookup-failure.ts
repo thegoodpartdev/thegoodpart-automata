@@ -5,16 +5,17 @@
  *
  * Two shapes, both still in use (bring-your-own servers may run stock):
  *
- *   - **Stock 2.3.7 and reforged ≤ 3.6.1**: every `groupMetadata` error alike
- *     is 404 `message: ['Error fetching group', String(error)]`. The second
+ *   - **Stock 2.3.7 and automata-whatsapp-server ≤ 3.6.1**: every
+ *     `groupMetadata` error alike is 404
+ *     `message: ['Error fetching group', String(error)]`. The second
  *     entry is Baileys' text — WhatsApp's `<error text=…>` as `Error: <text>`,
  *     or its own `Error: Connection Closed` / `Error: Timed Out`.
- *   - **reforged ≥ 3.6.2** (fork #116): WhatsApp's `forbidden` is 403
- *     `This account is not a participant of group "<jid>"`, `item-not-found`
+ *   - **automata-whatsapp-server ≥ 3.6.2** (fork #116): WhatsApp's `forbidden`
+ *     is 403 `This account is not a participant of group "<jid>"`, `item-not-found`
  *     is 404 `Group "<jid>" not found`, and everything else is 500
  *     `Error fetching group info` with **no cause text**.
- *   - **reforged ≥ 3.6.3** (fork #120/#121): that 500 also carries
- *     `response.reason`, one of `rate-overlimit`, `connection-closed`,
+ *   - **automata-whatsapp-server ≥ 3.6.3** (fork #120/#121): that 500 also
+ *     carries `response.reason`, one of `rate-overlimit`, `connection-closed`,
  *     `timed-out`, `unknown` — chosen by Evolution from a fixed set, never its
  *     error text. Read only on a 500 and only from that set: `rate-overlimit`
  *     = throttled, `connection-closed` = dead-socket evidence, the rest (and
@@ -41,7 +42,7 @@ export interface GroupLookupVerdict {
   deadSocket?: boolean
 }
 
-/** reforged ≥ 3.6.3's `response.reason` on a failed group query's 500. */
+/** automata-whatsapp-server ≥ 3.6.3's `response.reason` on a failed group query's 500. */
 const REASONS = new Set(['rate-overlimit', 'connection-closed', 'timed-out', 'unknown'])
 
 /** WhatsApp's answers meaning "the account is not in this group" — standard XMPP error conditions (2.3.7 shape). */
@@ -49,7 +50,7 @@ const NOT_A_MEMBER = /^(?:Error: )?(?:forbidden|item-not-found|not-authorized)$/
 const RATE_LIMITED = /rate-overlimit/i
 /** Evolution's own first entry in the 2.3.7 shape. */
 const STOCK_ENVELOPE = /^Error fetching group$/i
-/** reforged ≥ 3.6.2: `forbidden` (403) and `item-not-found` (404), word for word. */
+/** automata-whatsapp-server ≥ 3.6.2: `forbidden` (403) and `item-not-found` (404), word for word. */
 const NOT_A_PARTICIPANT = /^This account is not a participant of group "[^"]*"$/
 const GROUP_NOT_FOUND = /^Group "[^"]*" not found$/
 

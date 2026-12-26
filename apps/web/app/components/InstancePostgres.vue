@@ -359,6 +359,7 @@ async function saveDsn() {
     <McpTokens
       :instance-id="id"
       kind="postgres"
+      :connection-label="data?.instance.label"
       :connected="connected"
       :can-manage="canManage"
     />

@@ -2,7 +2,9 @@
 
 A WhatsApp or Telegram connection that stops working emails everyone who can
 reach it, and emails them again once it recovers. Always on, no setting; it needs SMTP
-on the web service (`NUXT_SMTP_*` and `NUXT_MAIL_FROM`). With `NUXT_PUBLIC_APP_URL`
+on the web service (`NUXT_SMTP_*` and `NUXT_MAIL_FROM`; optionally a backup
+server in `NUXT_SMTP_FALLBACK_*`, tried when the first fails — see
+`.env.example`). With `NUXT_PUBLIC_APP_URL`
 set, each mail links to the connection. Without `NUXT_WEBHOOK_URL` no
 per-connection Evolution webhook is registered and WhatsApp alerts arrive only
 as fast as the five-minute sweep (Telegram's URL is set separately, below); set `NUXT_WEBHOOK_SECRET` too, which both the Evolution and
@@ -168,7 +170,10 @@ without an invitation), "you already have an account", the code for an address
 change, the notice to the old address once it changes, invitations, password
 resets (asked for by the account's owner or sent by an admin), the notice
 that a password was changed, a member's token request to whoever approves it,
-and the notice that an account was deleted. Unlike
+the notice to a token's holder each time an AI app signs in with it
+([OAuth sign-in](self-hosting.md#oauth-sign-in)), the hosted offering's
+warnings that an organization is near or at its weekly tool-call limit, and
+the notice that an account was deleted. Unlike
 the alerts, which are plain text, these are HTML with a plain-text alternative,
 written by the templates in `apps/web/server/emails/`.
 

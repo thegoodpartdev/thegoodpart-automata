@@ -55,12 +55,9 @@ const STATUS_WORDS: Record<string, SendResult['status']> = {
  *
  * `watchSendAck` still gets the raw body; this is only what the caller sees.
  */
-export function sendResult(
-  evolution: Record<string, unknown>,
-  extras: { disclaimerAppended?: string } = {},
-): SendResult {
+export function sendResult(evolution: Record<string, unknown>, disclaimer?: string): SendResult {
   const key = (evolution.key && typeof evolution.key === 'object' ? evolution.key : {}) as Record<string, unknown>
-  const seconds = Number(evolution.messageTimestamp)
+  const timestamp = isoFromEpochSeconds(evolution.messageTimestamp)
   const rawStatus = typeof evolution.status === 'string' ? evolution.status : undefined
   const status = (rawStatus && STATUS_WORDS[rawStatus]) || 'unknown'
 
@@ -68,11 +65,11 @@ export function sendResult(
     sent: true,
     ...(typeof key.remoteJid === 'string' && key.remoteJid && { jid: key.remoteJid }),
     ...(typeof key.id === 'string' && key.id && { id: key.id }),
-    ...(Number.isFinite(seconds) && seconds > 0 && { timestamp: new Date(seconds * 1000).toISOString() }),
+    ...(timestamp && { timestamp }),
     status,
     note: status === 'pending' || status === 'unknown'
       ? 'Accepted for sending. WhatsApp has not confirmed delivery yet; that is normal right after a send.'
       : 'Accepted by WhatsApp.',
-    ...(extras.disclaimerAppended && { disclaimerAppended: extras.disclaimerAppended }),
+    ...disclaimerField(disclaimer),
   }
 }

@@ -10,9 +10,9 @@ export interface SignupPolicy {
 export const SIGNUP_POLICY_KEY = 'signup-policy'
 
 /**
- * The signup policy, under one fixed key so the signup page and the layout's
- * PromoBanner share a single request and its result (`useNuxtData` reads it).
+ * The signup policy, under one fixed key so the signup and login pages and the
+ * layout's PromoBanner share a single request and its result (`useNuxtData` reads it).
  */
 export function useSignupPolicy() {
-  return useFetch<SignupPolicy>('/api/auth/signup-policy', { key: SIGNUP_POLICY_KEY })
+  return useFetch<SignupPolicy>('/api/auth/signup-policy', { key: SIGNUP_POLICY_KEY, dedupe: 'defer' })
 }

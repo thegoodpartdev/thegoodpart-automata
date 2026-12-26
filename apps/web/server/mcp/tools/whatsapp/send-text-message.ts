@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { whatsappRecipientSchema } from '~~/server/utils/chat-jid'
 import { checkMentions, mentionsSchema } from '~~/server/utils/whatsapp-mentions'
 
 /**
@@ -53,12 +54,7 @@ export default defineKindTool({
     openWorldHint: true,
   },
   inputSchema: {
-    number: z.string().min(1).describe(
-      'Recipient: a chat\'s full jid exactly as list-chats or read-messages return it '
-      + '(e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net), or, for someone with '
-      + 'no existing chat, a phone number in international format — country code '
-      + 'included, digits only, no "+", spaces or dashes, e.g. 5511999999999',
-    ),
+    number: whatsappRecipientSchema,
     text: z.string().min(1).describe('Message body'),
     mentions: mentionsSchema,
   },
@@ -75,11 +71,7 @@ export default defineKindTool({
     // A 200 means Evolution queued the message, not that WhatsApp took it: on
     // a wedged account sends keep answering 200 and stay PENDING. So it clears
     // no dead-socket evidence; the ack, read back later, decides (#239).
-    const result = await postEvolutionSend('/message/sendText', number, {
-      number,
-      text: withSendDisclaimer(text, sendDisclaimer),
-      ...(checked.mentioned.length && { mentioned: checked.mentioned }),
-    }, 30_000)
-    return sendResult(result, { disclaimerAppended: sendDisclaimer })
+    const result = await sendWhatsappText(number, withSendDisclaimer(text, sendDisclaimer), checked.mentioned)
+    return sendResult(result, sendDisclaimer)
   },
 })

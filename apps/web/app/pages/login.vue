@@ -22,7 +22,7 @@ const error = ref('')
 const busy = ref(false)
 
 // Hide "Create one" where it would lead to a page saying sign-up is closed.
-const { data: signupPolicy } = await useFetch<{ selfSignup: 'open' | 'code' | 'closed' }>('/api/auth/signup-policy')
+const { data: signupPolicy } = await useSignupPolicy()
 
 const step = ref<'password' | 'factor'>('password')
 const methods = ref<Method[]>([])
@@ -37,7 +37,9 @@ async function finish() {
   leaving.value = true
   try {
     await refresh()
-    await navigateTo('/instances')
+    // Back to an app's sign-in request when that is what sent them here; never
+    // anywhere else a link could name.
+    await navigateTo(oauthReturn(route.query.redirect) ?? '/instances')
   }
   catch (err) {
     leaving.value = false

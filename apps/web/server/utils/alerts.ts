@@ -524,6 +524,11 @@ async function reportLoopToOperator(instance: AppInstance, health: ConnectionHea
   }
 }
 
+/** The service to restart, by name once this deployment runs several. Operator mail only. */
+function operatorServiceLabel(instance: AppInstance): string {
+  return evolutionServiceLabel(deploymentEvolutionServers(), deploymentServerOf(instance))
+}
+
 function operatorLoopMail(instance: AppInstance): AlertMail {
   return {
     subject: `WhatsApp connection ${instance.id} is stuck reconnecting`,
@@ -534,7 +539,7 @@ function operatorLoopMail(instance: AppInstance): AlertMail {
       '',
       `Seen since: ${instance.row_churn_since ?? 'just now'}`,
       '',
-      'Fix: restart the Evolution service. No QR scan is needed; every account on it drops briefly and reconnects. '
+      `Fix: restart ${operatorServiceLabel(instance)}. No QR scan is needed; every account on it drops briefly and reconnects. `
       + 'Reconnect in the app cannot end this. Repeated logins can get the number flagged by WhatsApp, so do it soon.',
       ...(hostedMode()
         ? ['', 'The people using this connection are told it is on our side and that nothing is needed from them.']
@@ -572,7 +577,7 @@ function operatorStalledMail(instance: AppInstance): AlertMail {
       `${kind === 'unacked_sends' ? 'Latest unacknowledged send' : 'Last failed socket call'}: `
       + `${instance.socket_dead_seen_at ?? 'just now'}`,
       '',
-      ...operatorStalledFix(kind),
+      ...operatorStalledFix(kind, operatorServiceLabel(instance)),
       ...(hostedMode()
         ? ['', 'The people using this connection are told it is on our side and that nothing is needed from them.']
         : []),
@@ -596,8 +601,8 @@ function operatorStalledEvidence(kind: AppInstance['socket_dead_by']): string {
   }
 }
 
-function operatorStalledFix(kind: AppInstance['socket_dead_by']): string[] {
-  const restart = 'restart the Evolution service. No QR scan is needed; every account on it drops briefly and reconnects. '
+function operatorStalledFix(kind: AppInstance['socket_dead_by'], service: string): string[] {
+  const restart = `restart ${service}. No QR scan is needed; every account on it drops briefly and reconnects. `
     + 'Reconnect in the app cannot help (the state reads open), and /instance/restart must not be used.'
   switch (kind) {
     case 'socket_error':
@@ -764,7 +769,7 @@ function evolutionStuckCause(instance: AppInstance, canManage: boolean, diagnosi
 
 /**
  * A dropped session in `connecting` is Evolution retrying by itself — the fork
- * (evolution-api-reforged) every few minutes until it lands, stock 2.3.7 on a
+ * (automata-whatsapp-server) every few minutes until it lands, stock 2.3.7 on a
  * socket that hung while connecting. Reconnect answers 409 there
  * (`reconnectInstance`) and the dashboard offers no button, so the mail must
  * not send anyone to press one: it says Evolution is on it, and who restarts
@@ -891,6 +896,11 @@ async function recipientsFor(instance: AppInstance): Promise<AlertRecipient[]> {
       // Already filtered to those who reach it, so only the management half is asked.
       canManage: managesInstance(member, instance, true),
     }))
+}
+
+/** The addresses of everyone who manages this connection, for mail only they can act on. */
+export async function managerEmails(instance: AppInstance): Promise<string[]> {
+  return (await recipientsFor(instance)).filter(recipient => recipient.canManage).map(recipient => recipient.email)
 }
 
 /**

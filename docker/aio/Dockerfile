@@ -37,7 +37,8 @@ COPY --from=web-deps /app/node_modules ./node_modules
 COPY --from=web-deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web ./apps/web
-RUN cd apps/web && pnpm exec nuxt build
+# Same check as apps/web/Dockerfile: no unbound names in the server bundle (#456).
+RUN cd apps/web && pnpm exec nuxt build && node scripts/check-free-refs.mjs .output/server
 
 
 # ── bridge: mirrors the deps stage of apps/telegram-bridge/Dockerfile ───────
@@ -54,7 +55,7 @@ RUN pnpm install --frozen-lockfile --prod --filter telegram-bridge...
 FROM node:22.23.2-alpine AS node22
 FROM redis:8.2.9-alpine AS redis
 
-FROM ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.6.3@sha256:21ff286a69e2445718d1d7b4111e5c1e889644d5efd8299422a1489d71f3b79a AS runtime
+FROM ghcr.io/operational-intelligence-inc/automata-whatsapp-server:3.6.13@sha256:b03efcb182c83c9493bd346542575487d5ea2c95466f3310584ec2cc3f1e88c8 AS runtime
 
 ARG S6_OVERLAY_VERSION=3.2.3.2
 ARG S6_OVERLAY_NOARCH_SHA256=5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12
@@ -63,7 +64,7 @@ ARG S6_OVERLAY_X86_64_SHA256=e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae92
 
 # Postgres stays on 16: /data/postgres of every existing install is a 16
 # cluster, and a newer major refuses to open it (needs pg_upgrade). The base
-# moved to Alpine 3.25 (reforged 3.5.0), which ships only postgresql17+, so the
+# moved to Alpine 3.25 (automata-whatsapp-server 3.5.0), which ships only postgresql17+, so the
 # three packages come from 3.24 under a repository tag; their dependencies still
 # resolve from 3.25.
 RUN echo "@pg16 https://cdn.alpinelinux.org/v3.24/main" >> /etc/apk/repositories \

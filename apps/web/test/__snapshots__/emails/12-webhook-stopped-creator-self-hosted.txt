@@ -1,0 +1,22 @@
+Subject: A webhook on Sales WhatsApp stopped
+Preview: New messages are no longer being sent to it.
+
+WEBHOOK STOPPED
+
+A webhook on Sales WhatsApp stopped.
+
+New messages are no longer being sent. The person who set it up no longer manages this connection, so we paused the webhook.
+
+Endpoint: n8n.example.com
+
+Open the connection: https://automata.example.com/instances/SAMPLE-id
+
+Button not working? Paste this link into your browser:
+https://automata.example.com/instances/SAMPLE-id
+
+---
+
+The connection itself and its connected AIs aren’t affected.
+
+--
+You’re getting this because you manage Sales WhatsApp in Acme on Automata.

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { chatJidSchema } from '~~/server/utils/chat-jid'
+import { chatJidSchema, messageIdSchema } from '~~/server/utils/chat-jid'
 
 /**
  * Fetch the file a WhatsApp message carries. Never stored — not in the database,
@@ -17,8 +17,8 @@ import { chatJidSchema } from '~~/server/utils/chat-jid'
  * **Small files inline, larger ones by signed URL.** Up to `mediaInlineMaxBytes`
  * the bytes come back in the result (images as images, anything else as an
  * embedded file, as `get-email-attachment` does); above it, up to
- * `mediaMaxBytes`, a URL valid for ten minutes that only this token can follow,
- * which re-runs every check here before fetching. Above that, refused with the
+ * `mediaMaxBytes`, a URL valid for ten minutes that works without a header but
+ * only while this token does, and re-runs every check here before fetching. Above that, refused with the
  * size. A size the sender did not give is found out by fetching capped at the
  * inline limit, so this process never buffers a large file whole twice (though
  * Evolution, which always fetches the whole file, may do so again when the link
@@ -36,11 +36,12 @@ export default defineKindTool({
     + 'returned them; read-messages marks such messages with `hasMedia`, `mediaType`, `mimetype` '
     + 'and, when known, `fileName` and `fileSize`. Images come back as images and other files '
     + 'as embedded files, when small enough; a larger file comes back as a `url` that works for '
-    + 'ten minutes when fetched with this connection\'s Authorization header, and only for this '
-    + 'token (a client that puts the token in the URL path cannot follow it: use `inline`). '
+    + 'ten minutes with a plain GET, no header needed, and only while this token may still '
+    + 'download it. '
     + '`delivery` chooses: `auto` (default) inlines small files, `url` always returns a link '
     + '(the file is fetched when the link is followed), `inline` never does. View-once media is '
-    + 'not downloadable. Old media may have expired on WhatsApp\'s servers; it can then be '
+    + 'not downloadable. When read-messages gives a photo or video an `hdVersion`, pass that id '
+    + 'for the HD copy. Old media may have expired on WhatsApp\'s servers; it can then be '
     + 'fetched only while the phone is online. Fetch only what the task needs: each download — '
     + 'inline, or a link followed — fetches the file again.',
   annotations: {
@@ -53,7 +54,7 @@ export default defineKindTool({
   optIn: true,
   inputSchema: {
     jid: chatJidSchema.describe('Chat identifier from list-chats or read-messages, exactly as returned'),
-    messageId: z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/, 'a WhatsApp message id').describe('The message `id` from read-messages'),
+    messageId: messageIdSchema.describe('The message `id` from read-messages'),
     delivery: z.enum(['auto', 'inline', 'url']).default('auto')
       .describe('auto: inline when small, else a signed URL. inline: never a URL. url: always a URL.'),
   },
@@ -76,7 +77,7 @@ export default defineKindTool({
     const meta = { jid, messageId, ...target.meta }
     // `over`: the file is known to be over the inline limit (wording of the refusal only).
     const link = (described: Record<string, unknown>, over?: { size?: number }) => {
-      const signed = signMediaUrl({ k: 'whatsapp', i: auth.instance.id, t: auth.tokenId, c: jid, m: messageId })
+      const signed = signMediaUrl({ k: 'whatsapp', i: auth.instance.id, t: auth.tokenId, s: auth.secretStamp, c: jid, m: messageId })
       if (!signed) throw signedUrlUnavailable(inlineMax, over)
       return mediaUrlResult(described, signed.url, signed.expiresAt)
     }

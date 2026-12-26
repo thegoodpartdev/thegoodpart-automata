@@ -81,43 +81,37 @@ export function isOptInTool(name: string): boolean {
 }
 
 /**
- * Listing metadata, filled by `defineKindTool` like `TOOL_KINDS` and read by
- * the tool catalogue (`api/instances/[id]/mcp-tools.get.ts`). None of it
- * authorizes anything; the gate is `isToolAllowed`.
- *
- * - `category`: which group the token setup screens show the tool in.
- * - `sends`: the tool delivers a message to someone, so it applies the token's
- *   send disclaimer itself and the setup screens offer the disclaimer field when
- *   a scope reaches it. Declared here rather than kept as a list in the browser,
- *   so a new send tool cannot be left out of the disclaimer UI.
- * - `deprecated`: kept registered and callable so tokens that name it keep
- *   working, hidden from the setup screens unless a token already grants it.
+ * What the tool catalogue (`api/instances/[id]/mcp-tools.get.ts`) says about a
+ * tool beyond the toolkit's own definition. None of it authorizes anything; the
+ * gate is `isToolAllowed`.
  */
-const TOOL_CATEGORY = new Map<string, ToolCategory>()
-/** One plain sentence for the people setting up a token; `description` is the model's. */
-const TOOL_SUMMARY = new Map<string, string>()
-const TOOL_SENDS = new Set<string>()
-const TOOL_DEPRECATED = new Set<string>()
-/** Registered only for tokens that reach every table. See `allTablesOnly`. */
-const TOOL_ALL_TABLES = new Set<string>()
-
 export interface ToolListing {
-  category?: ToolCategory
-  summary?: string
+  /** Which group the token setup screens show the tool in. */
+  category: ToolCategory
+  /** One plain sentence for the people setting up a token; `description` is the model's. */
+  summary: string
+  /**
+   * The tool delivers a message to someone, so it applies the token's send
+   * disclaimer itself and the setup screens offer the disclaimer field when a
+   * scope reaches it. Declared here rather than kept as a list in the browser,
+   * so a new send tool cannot be left out of the disclaimer UI.
+   */
   sends: boolean
+  /**
+   * Kept registered and callable so tokens that name it keep working, hidden
+   * from the setup screens unless a token already grants it.
+   */
   deprecated: boolean
+  /** Registered only for tokens that reach every table. */
   allTablesOnly: boolean
 }
 
+/** Filled by `defineKindTool` like `TOOL_KINDS`. */
+const TOOL_LISTINGS = new Map<string, ToolListing>()
+
 /** Listing metadata for `name`. Only meaningful where the tool registry has loaded. */
-export function toolListing(name: string): ToolListing {
-  return {
-    category: TOOL_CATEGORY.get(name),
-    summary: TOOL_SUMMARY.get(name),
-    sends: TOOL_SENDS.has(name),
-    deprecated: TOOL_DEPRECATED.has(name),
-    allTablesOnly: TOOL_ALL_TABLES.has(name),
-  }
+export function toolListing(name: string): ToolListing | undefined {
+  return TOOL_LISTINGS.get(name)
 }
 
 /**
@@ -212,7 +206,7 @@ export function defineKindTool<
      * `TOOL_OPT_IN`). For tools that hand out a new class of data or action.
      */
     optIn?: true
-    /** Where the token setup screens list it. See `TOOL_CATEGORY`. */
+    /** Where the token setup screens list it. See `ToolListing`. */
     category: ToolCategory
     /**
      * What the tool does, in one short sentence for the person setting up a
@@ -220,9 +214,9 @@ export function defineKindTool<
      * — `description` is written for the model and carries those.
      */
     summary: string
-    /** Delivers a message and applies the send disclaimer. See `TOOL_SENDS`. */
+    /** Delivers a message and applies the send disclaimer. See `ToolListing`. */
     sends?: true
-    /** Callable, hidden from new scopes. See `TOOL_DEPRECATED`. */
+    /** Callable, hidden from new scopes. See `ToolListing`. */
     deprecated?: true
     /**
      * SQL kinds: registered only for a token whose table scope is "all tables".
@@ -239,11 +233,13 @@ export function defineKindTool<
   TOOL_KINDS.set(rest.name, kinds)
   if (expensive) TOOL_COST.set(rest.name, expensive)
   if (optIn) TOOL_OPT_IN.add(rest.name)
-  TOOL_CATEGORY.set(rest.name, category)
-  TOOL_SUMMARY.set(rest.name, summary)
-  if (sends) TOOL_SENDS.add(rest.name)
-  if (deprecated) TOOL_DEPRECATED.add(rest.name)
-  if (allTablesOnly) TOOL_ALL_TABLES.add(rest.name)
+  TOOL_LISTINGS.set(rest.name, {
+    category,
+    summary,
+    sends: sends === true,
+    deprecated: deprecated === true,
+    allTablesOnly: allTablesOnly === true,
+  })
 
   // A tool argument of the same name would be shadowed by the injected one and
   // then stripped before its handler ran — fail at load instead.

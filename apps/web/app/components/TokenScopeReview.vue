@@ -77,7 +77,7 @@ function shortList(names: string[]): string {
           </p>
           <p v-if="unavailable.length" class="text-xs text-amber-700 dark:text-amber-400">
             {{ unavailable.map(tool => tool.title).join(', ') }} needs “All tables” and will not be
-            available to this token.
+            available to this AI.
           </p>
         </dd>
         <Button type="button" variant="ghost" size="xs" @click="emit('goto', 'actions')">

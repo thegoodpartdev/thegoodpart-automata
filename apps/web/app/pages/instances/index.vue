@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { PlusIcon } from '@lucide/vue'
 
-const { user, isAdmin, canCreateConnections } = useSession()
+const { user, isAdmin, canCreateConnections, onboarding, refresh: refreshSession } = useSession()
 
 // Lazy: on a client-side navigation (sign-in, the nav link) the page renders at
 // once with skeletons instead of leaving the previous page on screen until
@@ -12,18 +12,26 @@ const { data, status } = await useFetch<{ instances: InstanceListRow[] }>('/api/
 const loading = computed(() => status.value === 'idle' || status.value === 'pending')
 const empty = computed(() => !loading.value && !data.value?.instances?.length)
 
-// A fresh organization has nothing to list, so send its admin straight to the
-// create flow — that is what makes signup land somewhere useful rather than on
-// an empty page. A member is not redirected: they usually joined to use what a
-// colleague will assign them, so the empty state offers both paths instead —
-// or only the second, where the organization lets only admins add connections.
-// Checked now (server render, where the list is already here) and again once a
-// client-side load lands.
-if (empty.value && isAdmin.value) {
-  await navigateTo('/instances/new', { replace: true })
+// An organization with nothing to list sends its admin to setup (/welcome),
+// which the server offers any admin whose organization has no connection
+// (server/utils/onboarding.ts). A member is not redirected: they usually
+// joined to use what a colleague will assign them, so the empty state offers
+// both paths instead — or only the second, where the organization lets only
+// admins add connections. Checked now (server render, where the list is
+// already here) and again once a client-side load lands.
+//
+// In the browser the session is read again first: it may predate the last
+// connection being deleted. (A server render's session was read for this very
+// request, and an await there would lose the context navigateTo needs.) Only
+// the server's word sends anyone there — the middleware turns /welcome away
+// without it, and an empty list from a failed read would loop.
+async function toSetup() {
+  if (import.meta.client) await refreshSession()
+  if (onboarding.value) await navigateTo('/welcome', { replace: true })
 }
+if (empty.value && isAdmin.value) await toSetup()
 watch(empty, (isEmpty) => {
-  if (isEmpty && isAdmin.value) navigateTo('/instances/new', { replace: true })
+  if (isEmpty && isAdmin.value) void toSetup()
 })
 
 // ── filters ─────────────────────────────────────────────────────────────────

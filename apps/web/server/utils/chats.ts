@@ -5,12 +5,14 @@ import type { MentionDirectory } from './mentions'
 import { addSenderNames, applyMentions, authorName, contactsToDirectory, meaningfulName, mentionDirectory, mentionedJidsOf } from './mentions'
 import { senderNames } from './sender-names'
 import type { ChatActivityRow, MessageSender } from './evolution-db'
-import { canReadMessages, lastMessagePayloads, listAccountMessagesPage, listChatActivity, listMessagesPage, senderOf } from './evolution-db'
+import { canReadMessages, hdCopiesOf, lastMessagePayloads, listAccountMessagesPage, listChatActivity, listMessagesPage, senderOf, WRAPPER_KEYS } from './evolution-db'
 import type { LidLinks } from './whatsapp-identity'
 import { canonicalJid, lidLinks, linkedJidOf, phoneNumberBehind, phoneNumberOf } from './whatsapp-identity'
 import type { GroupInfo } from './whatsapp-groups'
 import { groupNamesFor } from './whatsapp-groups'
 import { interactivePreview, viewOnceInteractive } from './whatsapp-interactive'
+import type { MediaDetails, MediaVersion } from './whatsapp-versions'
+import { mediaDetailsOf, mediaVersionOf } from './whatsapp-versions'
 import { sharedCache } from './shared-cache'
 
 /**
@@ -86,14 +88,22 @@ export interface ChatMessage {
   type?: string
   text?: string
   /**
-   * The `id` of the message this one edits, when it is an edit.
+   * The `id` of the message this one edits, when the edit is its own record.
    *
-   * WhatsApp delivers an edit as its own record and never rewrites the original,
-   * so history holds both: this row with the new text, and an earlier row that
-   * still reads as it did before. Nothing merges the pair — read them as one
-   * message that changed, not as two. The target may not be on this page.
+   * Only an edit that came with imported history is: this row has the new text,
+   * and an earlier row still reads as it did before. Nothing merges the pair —
+   * read them as one message that changed, not as two. The target may not be on
+   * this page. An edit made while the account is connected leaves no such pair:
+   * Evolution (stock and ours) rewrites the original row, text and
+   * `messageTimestamp` both, so that message carries its new wording at the time
+   * of the edit.
    */
   editOf?: string
+  /**
+   * Deleted for everyone. Only its place is given: no text, no file, whether or
+   * not the row still holds them (`messageContent` in `evolution-db.ts`).
+   */
+  deleted?: true
   /**
    * Content that exists and this server cannot render, named rather than left
    * blank. `text` is absent whenever this is set.
@@ -112,6 +122,24 @@ export interface ChatMessage {
   fileName?: string
   /** Bytes, as the sender's device reported them. */
   fileSize?: number
+  /** Length of a video or audio file, as the sender's device reported it. */
+  durationSeconds?: number
+  /** Pixels, as the sender's device reported them. Both or neither. */
+  width?: number
+  height?: number
+  /**
+   * This is the HD copy of `versionOf`. Absent means "not marked", never "low
+   * quality": a file sent once, at full size, carries no marker at all.
+   */
+  hd?: true
+  /**
+   * The `id` of the message this is another version of: WhatsApp sends a photo
+   * or video chosen as HD twice, as two messages (`whatsapp-versions.ts`). The
+   * first copy may not be on this page.
+   */
+  versionOf?: string
+  /** The other direction: the `id` of this photo's or video's HD copy. Best effort. */
+  hdVersion?: string
 }
 
 /**
@@ -648,6 +676,8 @@ export interface MessageQuery {
    * out; see `read-messages`.
    */
   includeReactions?: boolean
+  /** Return deleted messages as placeholders (`ChatMessage.deleted`). Otherwise left out and counted. */
+  includeDeleted?: boolean
   /** Only messages strictly after this one, oldest first (`listMessagesPage`'s `after`). */
   after?: { ts: number, id: string }
 }
@@ -703,6 +733,12 @@ export interface MessagePage {
    * instead of reaching for `?? 0`.
    */
   protocolMessagesExcluded: number
+  /**
+   * Deleted messages left out, over the whole range like `total` and not part of
+   * it. Absent when there were none, when they were asked for, and when an empty
+   * page past the first left nothing to count from.
+   */
+  deletedExcluded?: number
 }
 
 /**
@@ -727,15 +763,16 @@ export async function listMessages(
   chat: readonly [string, ...string[]],
   query: MessageQuery = {},
 ): Promise<MessagePage> {
-  const { limit = 50, page = 1, since, until, includeReactions = true, after } = query
+  const { limit = 50, page = 1, since, until, includeReactions = true, includeDeleted = false, after } = query
 
-  const { records, hasMore, total } = await listMessagesPage(instance, {
+  const { records, hasMore, total, deletedExcluded } = await listMessagesPage(instance, {
     jids: chat,
     limit,
     page,
     since,
     until,
     includeReactions,
+    includeDeleted,
     after,
   })
   // Newest first, or oldest first after a cursor.
@@ -760,12 +797,16 @@ export async function listMessages(
       id: row.key?.id,
       fromMe: Boolean(row.key?.fromMe),
       sender: senderOf(row),
+      ts: row.messageTimestamp,
       timestamp: isoFromEpochSeconds(row.messageTimestamp),
       type: content.type ?? undefined,
       text: previewOf(content.payload),
       editOf: content.editOf,
+      deleted: row.deleted,
       unreadable: content.unreadable,
       media: mediaOfNode(mediaNodeOf(content.payload)),
+      // From the raw payload: unwrapping it loses the association.
+      version: mediaVersionOf(row.message),
       // The `contextInfo` column stays authoritative — see `MessageRow.mentioned`
       // in `evolution-db.ts`. But 2.3.7's `extendedTextMessage` rewrite only
       // touches the *top level*, so a message nested inside an edit or a wrapper
@@ -777,7 +818,10 @@ export async function listMessages(
         : mentionedJidsOf(nestedContextInfo(content.payload)),
     }))
 
-  const directory = await nameDirectory(instance, chat[0], drafts)
+  const [directory, hdVersions] = await Promise.all([
+    nameDirectory(instance, chat[0], drafts),
+    hdVersionsOf(instance, chat, drafts),
+  ])
 
   return {
     messages: drafts.map(draft => ({
@@ -789,14 +833,11 @@ export async function listMessages(
       type: draft.type,
       text: directory ? applyMentions(draft.text, draft.mentioned, directory) : draft.text,
       ...(draft.editOf && { editOf: draft.editOf }),
+      ...(draft.deleted && { deleted: true as const }),
       ...(draft.unreadable && { unreadable: draft.unreadable }),
-      ...(draft.media && {
-        hasMedia: true as const,
-        mediaType: draft.media.mediaType,
-        ...(draft.media.mimetype && { mimetype: draft.media.mimetype }),
-        ...(draft.media.fileName && { fileName: draft.media.fileName }),
-        ...(draft.media.fileSize !== undefined && { fileSize: draft.media.fileSize }),
-      }),
+      ...mediaFields(draft.media),
+      ...draft.version,
+      ...(draft.media && draft.id && hdVersions.has(draft.id) && { hdVersion: hdVersions.get(draft.id) }),
     })),
     // Comes from the query's over-fetch, and is measured on the deduplicated rows
     // it returned — never on `drafts`. Measuring the list after the control
@@ -807,11 +848,45 @@ export async function listMessages(
     ...(newest && { newest }),
     total,
     protocolMessagesExcluded,
+    ...(deletedExcluded && { deletedExcluded }),
   }
+}
+
+/**
+ * The HD copy of each photo and video on a page, by the first copy's id: from
+ * the page itself where both are on it, else looked up in this chat.
+ *
+ * Best effort: a missing link costs a caller one hint the HD copy still gives
+ * from its side, so it never fails the read.
+ */
+async function hdVersionsOf(
+  instance: AppInstance,
+  jids: readonly string[],
+  drafts: Array<{ id?: string, ts: number | null, media?: WhatsappMediaInfo, version?: MediaVersion }>,
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>()
+  for (const { id, version } of drafts) {
+    if (id && version?.hd) found.set(version.versionOf, id)
+  }
+
+  const originals = drafts.flatMap(({ id, ts, media, version }) =>
+    id && ts && !version && !found.has(id) && (media?.mediaType === 'image' || media?.mediaType === 'video')
+      ? [{ id, ts }]
+      : [])
+
+  try {
+    for (const [original, copy] of await hdCopiesOf(instance, jids, originals)) found.set(original, copy)
+  }
+  catch (error) {
+    console.error('[read] could not look up HD copies:', error)
+  }
+  return found
 }
 
 /** One message on the account-wide table, carrying the chat it belongs to. */
 export interface AccountMessage extends ChatMessage {
+  /** A file's caption alone. `text` puts `[image]` or a file name in front of it, or in its place. */
+  caption?: string
   chatJid: string
   chatName: string
 }
@@ -882,7 +957,28 @@ export async function listAccountMessages(
     terms,
     order,
   })
+  const { messages, protocolMessagesExcluded } = await shapeAccountMessages(instance, records)
 
+  return {
+    messages,
+    hasMore,
+    total,
+    ...(totalAtLeast && { totalAtLeast }),
+    protocolMessagesExcluded,
+    reactionsExcluded: true,
+  }
+}
+
+/**
+ * Stored rows from any mix of chats, as messages: control records dropped and
+ * counted, senders and chats named from the account's warm caches. The
+ * dashboard's table and outgoing webhooks (`webhook-content.ts`) share it, so
+ * the two never read one message differently.
+ */
+export async function shapeAccountMessages(
+  instance: AppInstance,
+  records: MessageRecord[],
+): Promise<{ messages: AccountMessage[], protocolMessagesExcluded: number }> {
   const classified = records.map(row => ({
     row,
     content: classifyContent(row.message, row.messageType ?? undefined),
@@ -900,7 +996,10 @@ export async function listAccountMessages(
       type: content.type ?? undefined,
       text: previewOf(content.payload),
       editOf: content.editOf,
+      deleted: row.deleted,
       unreadable: content.unreadable,
+      media: mediaOfNode(mediaNodeOf(content.payload)),
+      caption: mediaNodeOf(content.payload)?.node.caption,
       mentioned: row.mentioned?.length
         ? mentionedJidsOf(row.mentioned)
         : mentionedJidsOf(nestedContextInfo(content.payload)),
@@ -923,13 +1022,27 @@ export async function listAccountMessages(
       type: draft.type,
       text: names.directory ? applyMentions(draft.text, draft.mentioned, names.directory) : draft.text,
       ...(draft.editOf && { editOf: draft.editOf }),
+      ...(draft.deleted && { deleted: true as const }),
       ...(draft.unreadable && { unreadable: draft.unreadable }),
+      ...mediaFields(draft.media),
+      ...(typeof draft.caption === 'string' && draft.caption && {
+        caption: names.directory ? applyMentions(draft.caption, draft.mentioned, names.directory) : draft.caption,
+      }),
     })),
-    hasMore,
-    total,
-    ...(totalAtLeast && { totalAtLeast }),
     protocolMessagesExcluded,
-    reactionsExcluded: true,
+  }
+}
+
+/** A message's file, as the additive keys `ChatMessage` documents. Nothing for a message without one. */
+function mediaFields(media: WhatsappMediaInfo | undefined): Partial<ChatMessage> {
+  if (!media) return {}
+  return {
+    hasMedia: true,
+    mediaType: media.mediaType,
+    ...(media.mimetype && { mimetype: media.mimetype }),
+    ...(media.fileName && { fileName: media.fileName }),
+    ...(media.fileSize !== undefined && { fileSize: media.fileSize }),
+    ...media.details,
   }
 }
 
@@ -1211,28 +1324,6 @@ interface ContactInfo {
 const PROTOCOL_MESSAGE_EDIT = 14
 
 /**
- * Transparent `FutureProofMessage` wrappers: `{ message: Message }` and nothing
- * else.
- *
- * Baileys' `normalizeMessageContent` unwraps this shape, but the rc.9 Evolution
- * 2.3.7 pins does not know `associatedChildMessage` (added upstream later, PR
- * #1874) — and `prepareMessage` types a row with `getContentType()` on the
- * *raw*, un-normalized payload regardless, so the wrapper name is what reaches
- * us as `messageType`. Official WhatsApp clients produce these for album media
- * and for a caption edit; Baileys' own album sender does not, which is why they
- * went unnoticed until a caller reported empty rows.
- *
- * `ephemeralMessage` and the `viewOnceMessage*` family are deliberately absent.
- * They are transparent wrappers too, but unwrapping a view-once photo to a bare
- * `[image]` presents it as an ordinary photo, which it is not — doing that
- * honestly needs its own marker, and that is a separate decision. The one
- * exception is a view-once wrapper around a buttons/list/template/interactive
- * message (`viewOnceInteractive`), which bots use as a carrier and which holds
- * no photo to misrepresent.
- */
-const WRAPPER_KEYS = ['associatedChildMessage', 'editedMessage', 'documentWithCaptionMessage'] as const
-
-/**
  * Bounded rather than recursive. The payload is always JSON-derived, so a cycle
  * is not reachable and no visited-set is needed; this only caps an absurdly
  * nested one. Falling out of the loop still wrapped leaves the row reading
@@ -1353,22 +1444,27 @@ export interface WhatsappMediaInfo {
   mimetype?: string
   fileName?: string
   fileSize?: number
+  /** Duration and dimensions, as far as the sender's device gave them. */
+  details: MediaDetails
 }
 
 /** Payload key → the `mediaType` callers see. Baileys' media message types. */
-const MEDIA_KINDS: ReadonlyArray<readonly [string, string]> = [
+const MEDIA_KINDS = [
   ['imageMessage', 'image'],
   ['videoMessage', 'video'],
   ['ptvMessage', 'video-note'],
   ['audioMessage', 'audio'],
   ['documentMessage', 'document'],
   ['stickerMessage', 'sticker'],
-]
+] as const
+
+/** A media node's kind. A voice note is `audio` here; `mediaOfNode` tells the two apart. */
+export type WhatsappMediaKind = typeof MEDIA_KINDS[number][1]
 
 /** The media node a payload carries: its payload key, its kind, and the node itself. */
 export interface WhatsappMediaNode {
   key: string
-  kind: string
+  kind: WhatsappMediaKind
   node: Record<string, any>
   /** The sender marked it view-once, on the node itself rather than with a wrapper. */
   viewOnce: boolean
@@ -1414,6 +1510,7 @@ function mediaOfNode(media: WhatsappMediaNode | undefined): WhatsappMediaInfo | 
     ...(mimetype && mimetype !== 'application/octet-stream' && { mimetype }),
     ...(fileName && { fileName }),
     ...(fileSize !== undefined && { fileSize }),
+    details: mediaDetailsOf(node),
   }
 }
 
@@ -1542,7 +1639,7 @@ function nestedContextInfo(payload: Record<string, any> | undefined): unknown {
  * than an "Invalid Date" for anything that does not parse — the callers all treat
  * a missing timestamp as a thing to render as a dash, not as an error.
  */
-function isoFromEpochSeconds(value: number | string | undefined | null): string | undefined {
+export function isoFromEpochSeconds(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') return undefined
   const seconds = Number(value)
   if (!Number.isFinite(seconds) || seconds <= 0) return undefined

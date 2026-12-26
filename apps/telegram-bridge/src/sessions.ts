@@ -6,6 +6,7 @@ import type { Sql } from './db.ts'
 import { HttpError, describeError, telegramNotConfigured } from './http-error.ts'
 import { SessionLocks } from './locks.ts'
 import { type MediaInfo, downloadLocationOf, formatBytes, isFileReferenceError, mediaInfoOf } from './media.ts'
+import { type SentAnswer, sentAnswer } from './sent.ts'
 import { chatRow, entityId, inputPeerFor, markedId, usersOf } from './sync/convert.ts'
 import { type BackfillStop, type ChatListing, SyncStore } from './sync/store.ts'
 import { type BackfillOptions, SessionSync, type SyncStatus, heapMb } from './sync/syncer.ts'
@@ -654,7 +655,7 @@ export class SessionManager {
    * Send plain text. Formatting is **never** parsed: text written by a model goes
    * out exactly as written, not reinterpreted as Markdown.
    */
-  async send(id: string, chatId: string, text: string): Promise<{ chatId: string, messageId: number, date: string }> {
+  async send(id: string, chatId: string, text: string): Promise<SentAnswer> {
     return this.sendTo(id, chatId, (client, peer) => client.sendMessage(peer, { message: text, parseMode: false }))
   }
 
@@ -670,7 +671,7 @@ export class SessionManager {
     image: Buffer,
     mimeType: 'image/jpeg' | 'image/png',
     caption: string,
-  ): Promise<{ chatId: string, messageId: number, date: string }> {
+  ): Promise<SentAnswer> {
     const name = mimeType === 'image/png' ? 'image.png' : 'image.jpg'
     return this.sendTo(id, chatId, (client, peer) => client.sendFile(peer, {
       file: new teleproto.uploads.CustomFile(name, image.length, '', image),
@@ -694,7 +695,7 @@ export class SessionManager {
     file: Buffer,
     fileName: string,
     caption: string,
-  ): Promise<{ chatId: string, messageId: number, date: string }> {
+  ): Promise<SentAnswer> {
     return this.sendTo(id, chatId, (client, peer) => client.sendFile(peer, {
       file: new teleproto.uploads.CustomFile(fileName, file.length, '', file),
       caption,
@@ -715,7 +716,7 @@ export class SessionManager {
     id: string,
     chatId: string,
     poll: SendPollInput,
-  ): Promise<{ chatId: string, messageId: number, date: string }> {
+  ): Promise<SentAnswer> {
     return this.sendTo(id, chatId, (client, peer) => client.sendPoll(peer, {
       question: poll.question,
       answers: poll.options,
@@ -732,8 +733,8 @@ export class SessionManager {
   private async sendTo(
     id: string,
     chatId: string,
-    sendWith: (client: TelegramClient, peer: Api.TypeInputPeer) => Promise<Api.Message>,
-  ): Promise<{ chatId: string, messageId: number, date: string }> {
+    sendWith: (client: TelegramClient, peer: Api.TypeInputPeer) => Promise<Api.Message | undefined>,
+  ): Promise<SentAnswer> {
     await this.row(id)
     const rt = this.runtime(id)
     const client = this.connectedClient(rt)
@@ -744,15 +745,26 @@ export class SessionManager {
       throw new HttpError(409, `This group was upgraded to a supergroup. Send to ${chat.migrated_to} instead.`)
     }
 
-    let message: Api.Message
+    // A minute early, for a clock that disagrees with Telegram's.
+    const since = Date.now() - 60_000
+    // Undefined when teleproto can't map Telegram's reply back to the message (#471).
+    let message: Api.Message | undefined
     try {
       message = await sendWith(client, peer)
     }
     catch (error) {
       throw toHttpError(error)
     }
-    await rt.sync?.saveMessages([message])
-    return { chatId, messageId: message.id, date: new Date(message.date * 1000).toISOString() }
+    if (message) {
+      await rt.sync?.saveMessages([message])
+    }
+    else {
+      console.warn(`[sessions] ${id}: Telegram accepted a send but its answer did not name the message; answering it as sent, id unknown`)
+      // Live sync won't bring it. Not awaited: the send is done, and must neither
+      // wait for this nor fail with it.
+      void rt.sync?.refetchSince(chatId, peer, since).catch(() => {})
+    }
+    return sentAnswer(chatId, message)
   }
 
   /**

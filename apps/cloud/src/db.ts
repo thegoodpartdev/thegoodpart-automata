@@ -23,13 +23,14 @@ export const CLOUD_SCHEMA = 'cloud'
 
 /**
  * The web app migration this service needs: the newest one whose columns it
- * writes — `0034` adds `free_tier` and `max_tool_calls_per_week`, on top of
- * `0022`'s `recent_history_only`, `0013`'s `tool_calls_required` and `0007`'s entitlement columns, outbox and
- * `app.entitlement_defaults`. Migrations apply in order, so waiting for the
- * newest covers the rest. The service waits rather than failing, since the two
- * are deployed together and either may start first.
+ * writes — `0042` adds `max_webhooks`, on top of `0041`'s `max_storage_bytes`,
+ * `0034`'s `free_tier` and `max_tool_calls_per_week`, `0022`'s
+ * `recent_history_only`, `0013`'s `tool_calls_required` and `0007`'s
+ * entitlement columns, outbox and `app.entitlement_defaults`. Migrations apply
+ * in order, so waiting for the newest covers the rest. The service waits rather
+ * than failing, since the two are deployed together and either may start first.
  */
-const REQUIRED_APP_MIGRATION = '0034_free_tier_v2'
+const REQUIRED_APP_MIGRATION = '0042_webhooks'
 
 export function connect(databaseUrl: string): Sql {
   return postgres(databaseUrl, {

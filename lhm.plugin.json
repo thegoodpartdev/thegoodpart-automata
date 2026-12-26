@@ -1,8 +1,8 @@
 {
   "identifier": "ju-li-automata-mcp",
   "name": "Automata",
-  "version": "1.8.0",
-  "description": "Scoped, revocable access to your WhatsApp, Telegram, IMAP email and PostgreSQL for AI agents. Read, search and summarise chats and mail, query databases in plain English; sending messages and writing rows only when granted. Each connector token is bound to one connection. Hosted at mcp.getautomata.app (free tier) or self-hosted.",
+  "version": "1.11.0",
+  "description": "Open-source MCP access control layer for AI agents: scoped, revocable access to your WhatsApp, Telegram, PostgreSQL and email (IMAP). Read, search and summarise chats and mail, query databases in plain English; sending messages and writing rows only when granted. Each connector token is bound to one connection. Hosted at mcp.getautomata.app (free tier) or self-hosted.",
   "author": "Ju Li",
   "authorUrl": "https://github.com/ju-li",
   "homepage": "https://getautomata.app",
@@ -69,7 +69,7 @@
             "items": {
               "type": "string",
               "format": "email",
-              "pattern": "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
             }
           },
           "cc": {
@@ -80,7 +80,7 @@
             "items": {
               "type": "string",
               "format": "email",
-              "pattern": "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
             }
           },
           "bcc": {
@@ -91,7 +91,7 @@
             "items": {
               "type": "string",
               "format": "email",
-              "pattern": "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
             }
           },
           "subject": {
@@ -186,7 +186,7 @@
     {
       "name": "download-telegram-media",
       "title": "Download Telegram media",
-      "description": "[Telegram] Download the file a Telegram message carries — a photo, video, video note, voice message, audio file, sticker or document. Pass the `chatId` and the message `id` exactly as read-telegram-messages returned them; messages with a file carry `media`. Images come back as images and other files as embedded files, when small enough; a larger file comes back as a `url` that works for ten minutes when fetched with this connection's Authorization header, and only for this token (a client that puts the token in the URL path cannot follow it: use `inline`). `delivery` chooses: `auto` (default) inlines small files, `url` always returns a link without fetching the file first (a file that turns out too large or not downloadable is refused when the link is followed), `inline` never does. Self-destructing media is not downloadable, and the account must be online (get-telegram-status). Fetch only what the task needs: each download — inline, or a link followed — fetches the file again.",
+      "description": "[Telegram] Download the file a Telegram message carries — a photo, video, video note, voice message, audio file, sticker or document. Pass the `chatId` and the message `id` exactly as read-telegram-messages returned them; messages with a file carry `media`. Images come back as images and other files as embedded files, when small enough; a larger file comes back as a `url` that works for ten minutes with a plain GET, no header needed, and only while this token may still download it. `delivery` chooses: `auto` (default) inlines small files, `url` always returns a link without fetching the file first (a file that turns out too large or not downloadable is refused when the link is followed), `inline` never does. Self-destructing media is not downloadable, and the account must be online (get-telegram-status). Fetch only what the task needs: each download — inline, or a link followed — fetches the file again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -232,7 +232,7 @@
     {
       "name": "download-whatsapp-media",
       "title": "Download WhatsApp media",
-      "description": "[WhatsApp] Download the file a WhatsApp message carries — a photo, video, voice note, audio file, document or sticker. Pass the chat `jid` and the message `id`, exactly as read-messages returned them; read-messages marks such messages with `hasMedia`, `mediaType`, `mimetype` and, when known, `fileName` and `fileSize`. Images come back as images and other files as embedded files, when small enough; a larger file comes back as a `url` that works for ten minutes when fetched with this connection's Authorization header, and only for this token (a client that puts the token in the URL path cannot follow it: use `inline`). `delivery` chooses: `auto` (default) inlines small files, `url` always returns a link (the file is fetched when the link is followed), `inline` never does. View-once media is not downloadable. Old media may have expired on WhatsApp's servers; it can then be fetched only while the phone is online. Fetch only what the task needs: each download — inline, or a link followed — fetches the file again.",
+      "description": "[WhatsApp] Download the file a WhatsApp message carries — a photo, video, voice note, audio file, document or sticker. Pass the chat `jid` and the message `id`, exactly as read-messages returned them; read-messages marks such messages with `hasMedia`, `mediaType`, `mimetype` and, when known, `fileName` and `fileSize`. Images come back as images and other files as embedded files, when small enough; a larger file comes back as a `url` that works for ten minutes with a plain GET, no header needed, and only while this token may still download it. `delivery` chooses: `auto` (default) inlines small files, `url` always returns a link (the file is fetched when the link is followed), `inline` never does. View-once media is not downloadable. Old media may have expired on WhatsApp's servers; it can then be fetched only while the phone is online. Fetch only what the task needs: each download — inline, or a link followed — fetches the file again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -317,7 +317,7 @@
     {
       "name": "forward-message",
       "title": "Forward WhatsApp message",
-      "description": "[WhatsApp] Forward one stored message — text, image, video, audio, document or sticker — ",
+      "description": "[WhatsApp] Forward one stored message — text, image, video, audio, document or sticker — from its chat to another chat, media and caption included. Pass the messageId exactly as read-messages or search-messages returned it, and full JIDs for sourceJid and targetJid. Both chats must be in this token's allowed list.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -361,7 +361,7 @@
     {
       "name": "forward-whatsapp-message",
       "title": "Forward WhatsApp message",
-      "description": "[WhatsApp] Forward one stored message — text, image, video, voice note, audio, document or sticker — from its chat to another chat, media and caption included. Pass the `messageId` exactly as read-messages or search-messages returned it for the message, and full JIDs for both `sourceJid` and `targetJid`, exactly as those tools return them. Both chats must be in this token's allowed list: the source is checked like a read, the target like a send. The message is re-sent from the connected account — WhatsApp has no server-side forward, so it arrives as a new message from that account, content unchanged: a caption is forwarded verbatim and the token's send disclaimer is not appended to it. The account must be in the `open` state — check with get-connection-status first. A @-mention inside the forwarded text travels as plain text, not as a live mention, and a sticker arrives as an image. View-once media is not forwardable; old media may have expired on WhatsApp's servers and can be re-fetched only while the phone is online. Cannot be undone once delivered.",
+      "description": "[WhatsApp] Forward one stored message — text, image, video, voice note, audio, document or sticker — from its chat to another chat, media and caption included. Pass the `messageId` exactly as read-messages or search-messages returned it for the message, and full JIDs for both `sourceJid` and `targetJid`, exactly as those tools return them. Both chats must be in this token's allowed list: the source is checked like a read, the target like a send. The message is re-sent from the connected account — WhatsApp has no server-side forward, so it arrives as a new message from that account: text and caption forwarded verbatim, with the token's send disclaimer appended like every send. The account must be in the `open` state — check with get-connection-status first. A @-mention inside the forwarded text travels as plain text, not as a live mention, and a sticker arrives as an image. View-once media is not forwardable; old media may have expired on WhatsApp's servers and can be re-fetched only while the phone is online. Cannot be undone once delivered.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -483,7 +483,7 @@
     {
       "name": "get-mailbox-status",
       "title": "Check mailbox sync",
-      "description": "[Email] Report which mailbox this connector reads, whether its sync is working, when it last synced, and how much of each folder has been synced. Headers are synced every few minutes; `lastSyncedAt` says how fresh listings are, and mail that arrived after it is not listed yet. `error` explains a failing sync — a refused password can only be fixed by the account owner in the web app. `foldersStillSyncing` and `foldersStoppedAtLimit` say which folders hold older mail that has not been synced.",
+      "description": "[Email] Report which mailbox this connector reads, whether its sync is working, when it last synced, and how much of each folder has been synced. Headers are synced every few minutes; `lastSyncedAt` says how fresh listings are, and mail that arrived after it is not listed yet. `error` explains a failing sync — a refused password can only be fixed by the account owner in the web app. `foldersStillSyncing` and `foldersStoppedAtLimit` say which folders hold older mail that has not been synced. `bodySearch` says whether the mail server can search inside messages (search-emails' `text`): `unsupported` means it cannot, so search by sender, recipient, subject and date instead; `unknown` means it has not been checked yet. `storedText` is present when the owner stores email text for search on this connection: `text` then searches it rather than the mail server, and `storedEmails` of `syncedEmails` have their text stored so far.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -714,7 +714,7 @@
     {
       "name": "list-mail-folders",
       "title": "List mail folders",
-      "description": "[Email] List the folders of the connected mailbox that this token may read, INBOX first, with how many emails are synced and unread in each. Folder `path` is what list-emails and search-emails take as `folder`. `synced: false` folders (All Mail, Junk, Trash, and folders that cannot hold mail) exist on the server but are not synced, so nothing in them can be listed or searched. `serverMessages` is what the server reported the folder holds; when `history.complete` is false, older mail in that folder has not been synced (`history.stopped` says if a limit stopped it).",
+      "description": "[Email] List the folders of the connected mailbox that this token may read, INBOX first, with how many emails are synced and unread in each. Folder `path` is what list-emails and search-emails take as `folder`. `synced: false` folders (All Mail, Junk, Trash, and folders that cannot hold mail) exist on the server but are not synced, so nothing in them can be listed or searched; `notSyncedBecause: \"no_uidvalidity\"` marks a folder the mail server gives no stable message ids, which is skipped for that reason. `serverMessages` is what the server reported the folder holds; when `history.complete` is false, older mail in that folder has not been synced (`history.stopped` says if a limit stopped it).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1150,30 +1150,30 @@
     {
       "name": "search-emails",
       "title": "Search emails",
-      "description": "[Email] Find emails by `from` (part of a sender's name or address), `to` (part of a To or Cc recipient), `subject` (words or part of the subject) and `text` (words in the body), combined with AND, optionally inside one `folder` and a `since`/`until` range. At least one of from, to, subject or text is required. Answers one page, newest first, in the same shape as list-emails: page with `nextPage` while `hasMore` is true. `from`, `to` and `subject` match synced headers. `text` is passed to the mail server's own search, whose matching varies by provider (Gmail matches whole words, most servers substrings) and which only covers the folders listed in `bodySearch.searched` — finding nothing is not proof an email does not exist.",
+      "description": "[Email] Find emails by `from` (words of a sender's name or address), `to` (words of a To or Cc recipient), `subject` (words in the subject) and `text` (words in the body), combined with AND, optionally inside one `folder` and a `since`/`until` range. At least one of from, to, subject or text is required. Answers one page, newest first, in the same shape as list-emails: page with `nextPage` while `hasMore` is true. `from`, `to` and `subject` match synced headers by word: each word you give must be a whole word there or the start of one (3+ letters: \"acme\" finds \"acme.com\", \"mar\" finds \"Maria\"), never the middle of a word (\"cme\" finds nothing) — search for words as written, not fragments. How `text` matches is reported in `bodySearch.matching`. \"stored\": this connection stores email text for search, and `text` matches it and the subject by the same word rules as the header filters; only emails whose text is stored can match (`bodySearch.storedEmails` of `syncedEmails`). \"server\" or \"gmail\": `text` is passed to the mail server's own search, whose matching varies by provider (Gmail matches whole words, most servers substrings) and which only covers the folders listed in `bodySearch.searched`. Either way, finding nothing is not proof an email does not exist. Some mail servers cannot search inside messages at all: there `bodySearch.supported` is false and `text` is NOT applied — the emails returned match only the other criteria, so read them to check their text.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "from": {
-            "description": "Part of a sender's name or address, e.g. \"acme.com\" or \"Maria\"",
+            "description": "Words of a sender's name or address, e.g. \"acme.com\" or \"Maria\"; each a whole word or the start of one",
             "type": "string",
             "minLength": 1,
             "maxLength": 320
           },
           "to": {
-            "description": "Part of a To or Cc recipient's name or address",
+            "description": "Words of a To or Cc recipient's name or address; each a whole word or the start of one",
             "type": "string",
             "minLength": 1,
             "maxLength": 320
           },
           "subject": {
-            "description": "Words in the subject, or part of it",
+            "description": "Words in the subject; each a whole word or the start of one",
             "type": "string",
             "minLength": 1,
             "maxLength": 500
           },
           "text": {
-            "description": "Words in the email body, searched by the mail server",
+            "description": "Words in the email body; see `bodySearch.matching` in the answer for how they matched",
             "type": "string",
             "minLength": 2,
             "maxLength": 500
@@ -1649,7 +1649,7 @@
           "number": {
             "type": "string",
             "minLength": 1,
-            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it, or, for someone with no existing chat, a phone number in international format — country code included, digits only, e.g. 5511999999999"
+            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it (e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net), or, for someone with no existing chat, a phone number in international format — country code included, digits only, no \"+\", spaces or dashes, e.g. 5511999999999"
           },
           "imageUrl": {
             "description": "Public http(s) URL of a JPEG or PNG image (at most 5 MB). It is downloaded by this server, so it must be reachable without signing in.",
@@ -1700,7 +1700,7 @@
           "number": {
             "type": "string",
             "minLength": 1,
-            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it, or, for someone with no existing chat, a phone number in international format, digits only, e.g. 5511999999999"
+            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it (e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net), or, for someone with no existing chat, a phone number in international format — country code included, digits only, no \"+\", spaces or dashes, e.g. 5511999999999"
           },
           "latitude": {
             "type": "number",
@@ -1754,7 +1754,7 @@
           "number": {
             "type": "string",
             "minLength": 1,
-            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it, or, for someone with no existing chat, a phone number in international format — country code included, digits only, e.g. 5511999999999"
+            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it (e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net), or, for someone with no existing chat, a phone number in international format — country code included, digits only, no \"+\", spaces or dashes, e.g. 5511999999999"
           },
           "items": {
             "minItems": 1,
@@ -1832,7 +1832,7 @@
           "number": {
             "type": "string",
             "minLength": 1,
-            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it, or, for someone with no existing chat, a phone number in international format, digits only, e.g. 5511999999999"
+            "description": "Recipient: a chat's full jid exactly as list-chats or read-messages return it (e.g. 79972425314508@lid or 5511999999999@s.whatsapp.net), or, for someone with no existing chat, a phone number in international format — country code included, digits only, no \"+\", spaces or dashes, e.g. 5511999999999"
           },
           "question": {
             "type": "string",

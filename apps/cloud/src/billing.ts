@@ -227,6 +227,11 @@ export class Billing {
         ],
         // Card upfront even for the trial, so day 8 charges without asking.
         payment_method_collection: 'always',
+        // No prepaid cards: a throwaway card takes the trial and is empty by
+        // day 8. Checkout refuses it at entry, before any subscription exists.
+        payment_method_options: {
+          card: { restrictions: { funding_types_blocked: ['prepaid'] } },
+        },
         // The running promotion, applied; else a promotion code field on the
         // Checkout page, for comps and promos. Codes and their coupons are
         // created in the Stripe dashboard. Stripe takes one or the other.

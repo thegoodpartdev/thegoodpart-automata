@@ -293,6 +293,7 @@ export class SyncStore {
         edit_date: row.edit_date,
         text: row.text,
         media_type: row.media_type,
+        media_info: json(row.media_info),
         entities: json(row.entities),
         mentioned_user_ids: db.array(row.mentioned_user_ids, INT8),
         reply_to_id: row.reply_to_id,
@@ -308,6 +309,7 @@ export class SyncStore {
         edit_date = EXCLUDED.edit_date,
         text = EXCLUDED.text,
         media_type = EXCLUDED.media_type,
+        media_info = EXCLUDED.media_info,
         entities = EXCLUDED.entities,
         mentioned_user_ids = EXCLUDED.mentioned_user_ids,
         reply_to_id = EXCLUDED.reply_to_id,
@@ -319,12 +321,12 @@ export class SyncStore {
         AND (messages.sender_id, messages.from_me, messages.date, messages.edit_date,
              messages.text, messages.media_type, messages.entities, messages.mentioned_user_ids,
              messages.reply_to_id, messages.topic_id, messages.fwd_from, messages.service_action,
-             messages.grouped_id)
+             messages.grouped_id, messages.media_info)
           IS DISTINCT FROM
             (EXCLUDED.sender_id, EXCLUDED.from_me, EXCLUDED.date, EXCLUDED.edit_date,
              EXCLUDED.text, EXCLUDED.media_type, EXCLUDED.entities, EXCLUDED.mentioned_user_ids,
              EXCLUDED.reply_to_id, EXCLUDED.topic_id, EXCLUDED.fwd_from, EXCLUDED.service_action,
-             EXCLUDED.grouped_id)`
+             EXCLUDED.grouped_id, EXCLUDED.media_info)`
 
     // Over every row, not the merged ones: GREATEST is what one write per row
     // would have arrived at, whichever copy of a message carried the larger value.
@@ -402,7 +404,7 @@ export class SyncStore {
   async tombstoneCommon(messageIds: number[]): Promise<void> {
     if (messageIds.length === 0) return
     await this.write(() => this.sql`
-      UPDATE messages SET text = NULL, entities = NULL, deleted_at = now()
+      UPDATE messages SET text = NULL, entities = NULL, media_info = NULL, deleted_at = now()
       WHERE session_id = ${this.sessionId} AND NOT in_channel AND deleted_at IS NULL
         AND message_id = ANY(${this.sql.array(messageIds.map(String), INT8)})`)
   }
@@ -410,7 +412,7 @@ export class SyncStore {
   async tombstoneInChat(chatId: string, messageIds: number[]): Promise<void> {
     if (messageIds.length === 0) return
     await this.write(() => this.sql`
-      UPDATE messages SET text = NULL, entities = NULL, deleted_at = now()
+      UPDATE messages SET text = NULL, entities = NULL, media_info = NULL, deleted_at = now()
       WHERE session_id = ${this.sessionId} AND chat_id = ${chatId} AND deleted_at IS NULL
         AND message_id = ANY(${this.sql.array(messageIds.map(String), INT8)})`)
   }

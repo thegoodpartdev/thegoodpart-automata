@@ -1,4 +1,3 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
@@ -16,11 +15,17 @@ import { assertNever } from '#shared/connection'
  * URL holds no bytes either: following it fetches the file again, after the
  * same checks the tool ran.
  *
- * **A signed URL is not a bearer credential.** It is a short-lived claim
- * ("this token may fetch this message's media until T"), and the route still
- * requires the very token it was minted for in the `Authorization` header, then
- * re-checks that token's tool and chat scope. A URL copied out of a transcript
- * is useless without the token; a token without a fresh URL can call the tool.
+ * **A signed URL is a narrow bearer capability.** It is a sealed claim ("this
+ * token may fetch this message's media until T"), and holding it is enough:
+ * clients that cannot attach an `Authorization` header to a plain GET
+ * (ChatGPT, path-token connectors) must be able to follow it. What it grants is
+ * one message's file for ten minutes, never the connection: the route resolves
+ * the token it was minted for and re-runs every check the tool ran (token live,
+ * holder still reaches the connection, tool granted, chat in scope), and the
+ * link carries a fingerprint of the token's secret, so rotating the token, or
+ * revoking it, kills every link it minted. Whoever can read the link (a chat
+ * transcript) could already read the tool result it came in — the message
+ * itself. The path is redacted from logs like `/mcp/<token>`.
  *
  * **Memory is bounded before bytes are held.** A sender's reported size is a
  * claim, so Evolution's answer (one JSON body with the whole file as base64) is
@@ -160,9 +165,9 @@ export function mediaUrlResult(meta: Record<string, unknown>, url: string, expir
         delivery: 'url',
         url,
         expiresAt: expiresAt.toISOString(),
-        howToFetch: 'GET the url with the same Authorization: Bearer header as this MCP connection, '
-          + 'before expiresAt. It works only for this connector token, and not for a client that '
-          + 'puts the token in the URL path; such a client should ask for delivery: "inline".',
+        howToFetch: 'GET the url before expiresAt; no header is needed. It fetches only this file, '
+          + 'and only while this connector token still may. Treat it like the file itself: anyone '
+          + 'holding the url until then can download it.',
       }, null, 2),
     }],
   }
@@ -203,6 +208,12 @@ export function mediaLinkBlocker(): 'NUXT_PUBLIC_APP_URL' | 'NUXT_MEDIA_URL_SECR
   return undefined
 }
 
+/** The absolute URL of a download link: `path` under the media route. Only where `mediaLinkBlocker` allows links. */
+export function mediaLinkUrl(path: string): string {
+  const appUrl = String(useRuntimeConfig().public.appUrl ?? '').trim().replace(/\/+$/, '')
+  return `${appUrl}${MEDIA_ROUTE_PREFIX}${path}`
+}
+
 // ── bounded work ─────────────────────────────────────────────────────────────
 
 let inFlight = 0
@@ -240,6 +251,28 @@ export function acquireMediaSlot(connectionId: string): () => void {
     const left = (inFlightByConnection.get(connectionId) ?? 1) - 1
     if (left > 0) inFlightByConnection.set(connectionId, left)
     else inFlightByConnection.delete(connectionId)
+  }
+}
+
+const SLOT_WAIT_MS = 25_000
+const SLOT_POLL_MS = 250
+
+/**
+ * A media slot, waited for. MCP callers are refused at once, but an album is
+ * several deliveries within a second, whose receivers all download together,
+ * and one connection has one slot. A waiting request holds no file, and the
+ * webhook's request budget (webhook-files.ts) bounds how many wait.
+ */
+export async function waitForMediaSlot(connectionId: string, signal: AbortSignal): Promise<() => void> {
+  const until = Date.now() + SLOT_WAIT_MS
+  for (;;) {
+    try {
+      return acquireMediaSlot(connectionId)
+    }
+    catch (error) {
+      if ((error as { statusCode?: number }).statusCode !== 429 || signal.aborted || Date.now() >= until) throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, SLOT_POLL_MS))
   }
 }
 
@@ -452,8 +485,13 @@ export function cappedBodyBytes(maxBytes: number): number {
 
 /** Shape of an HTTP failure as `httpStatusOf` and `relayBridgeError` read it (like ofetch's). */
 export class MediaFetchError extends Error {
-  constructor(public status: number, public data: unknown) {
+  status: number
+  data: unknown
+
+  constructor(status: number, data: unknown) {
     super(`media fetch answered ${status}`)
+    this.status = status
+    this.data = data
     this.name = 'MediaFetchError'
   }
 }
@@ -518,7 +556,6 @@ export async function fetchBase64Media<T>(
   }
 }
 
-/** At most `limit` bytes of a stream as text; past it, the stream is cancelled and `truncated` set. */
 /** At most `limit` bytes of `stream` as text; the rest is cancelled, not read. */
 async function readCapped(stream: ReadableStream<Uint8Array>, limit: number): Promise<string> {
   const reader = stream.getReader()
@@ -551,13 +588,15 @@ function safeJson(text: string): unknown {
 
 /** What a signed URL claims. Short keys: it rides in a URL path. */
 export interface MediaRef {
-  v: 1
+  v: 2
   /** Connection kind. */
   k: MediaKind
   /** Connection (instance) id. */
   i: string
-  /** Token id the URL was minted for; only that token may follow it. */
+  /** Token id the URL was minted for; the link works only while that token does. */
   t: string
+  /** The token's `secretStamp` at minting: a rotated secret no longer matches. */
+  s: string
   /** Chat: a WhatsApp JID, or a Telegram marked chat id. */
   c: string
   /** Message id: WhatsApp's key id, or Telegram's numeric id as a string. */
@@ -566,73 +605,53 @@ export interface MediaRef {
   e: number
 }
 
-/** Used when NUXT_MEDIA_URL_SECRET is unset: links then die with the process. */
-const processKey = randomBytes(32)
-
-/**
- * The key that seals media URLs. From `NUXT_MEDIA_URL_SECRET` when set (needed
- * for links to survive a restart or work across replicas), else a random key
- * per process. Never derived from the webhook secret: that one is handed to
- * every Evolution server and bridge, bring-your-own ones included.
- */
-function sealingKey(): Buffer {
-  const secret = String(useRuntimeConfig().mediaUrlSecret ?? '')
-  return secret ? createHmac('sha256', secret).update('automata:media-url:v1').digest() : processKey
-}
+const MEDIA_URL_PURPOSE = 'automata:media-url:v1'
 
 /**
  * An absolute signed URL for one message's media, or undefined when this
  * deployment cannot issue links (`mediaLinkBlocker`).
- *
- * The claim is **encrypted**, not only signed (AES-256-GCM): the chat id is a
- * phone number, and proxies log paths this app cannot redact.
  */
 export function signMediaUrl(ref: Omit<MediaRef, 'v' | 'e'>, now = Date.now()): { url: string, expiresAt: Date } | undefined {
   if (mediaLinkBlocker()) return undefined
-  const appUrl = String(useRuntimeConfig().public.appUrl ?? '').trim().replace(/\/+$/, '')
-
   const expiresAt = new Date(now + MEDIA_URL_TTL_SECONDS * 1000)
-  const full: MediaRef = { v: 1, ...ref, e: Math.floor(expiresAt.getTime() / 1000) }
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', sealingKey(), iv)
-  const sealed = Buffer.concat([cipher.update(JSON.stringify(full), 'utf8'), cipher.final()])
-  const blob = Buffer.concat([iv, sealed, cipher.getAuthTag()]).toString('base64url')
-  return { url: `${appUrl}${MEDIA_ROUTE_PREFIX}${blob}`, expiresAt }
+  const full: MediaRef = { v: 2, ...ref, e: Math.floor(expiresAt.getTime() / 1000) }
+  return { url: mediaLinkUrl(sealRef(MEDIA_URL_PURPOSE, full)), expiresAt }
 }
 
 export type MediaRefCheck =
   | { ok: true, ref: MediaRef }
   | { ok: false, reason: 'invalid' }
-  /** Genuine (it opened) but past its expiry: the ref, so the route can tell only its own token. */
-  | { ok: false, reason: 'expired', ref: MediaRef }
+  /** Genuine (it opened) but past its expiry. */
+  | { ok: false, reason: 'expired' }
 
 /** Open a sealed blob: authenticated decryption, then shape, then expiry. */
 export function verifyMediaRef(blob: string | undefined, now = Date.now()): MediaRefCheck {
-  if (!blob || blob.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(blob)) return { ok: false, reason: 'invalid' }
-  const raw = Buffer.from(blob, 'base64url')
-  if (raw.length < 12 + 16 + 2) return { ok: false, reason: 'invalid' }
-
-  let ref: MediaRef
-  try {
-    const decipher = createDecipheriv('aes-256-gcm', sealingKey(), raw.subarray(0, 12))
-    decipher.setAuthTag(raw.subarray(raw.length - 16))
-    const plain = Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()])
-    ref = JSON.parse(plain.toString('utf8')) as MediaRef
-  }
-  catch {
-    return { ok: false, reason: 'invalid' }
-  }
-  if (ref?.v !== 1 || (ref.k !== 'whatsapp' && ref.k !== 'telegram')
-    || typeof ref.i !== 'string' || typeof ref.t !== 'string' || typeof ref.c !== 'string'
+  const ref = openRef(MEDIA_URL_PURPOSE, blob) as MediaRef | undefined
+  if (ref?.v !== 2 || (ref.k !== 'whatsapp' && ref.k !== 'telegram')
+    || typeof ref.i !== 'string' || typeof ref.t !== 'string' || typeof ref.s !== 'string'
+    || typeof ref.c !== 'string'
     || typeof ref.m !== 'string' || typeof ref.e !== 'number') {
     return { ok: false, reason: 'invalid' }
   }
-  if (ref.e * 1000 <= now) return { ok: false, reason: 'expired', ref }
+  if (ref.e * 1000 <= now) return { ok: false, reason: 'expired' }
   return { ok: true, ref }
 }
 
+/** Headers for a file sent to a caller: always a download, never rendered or cached. */
+export function setMediaHeaders(event: H3Event, mimeType: string, fileName: string | undefined, length?: number): void {
+  setResponseHeaders(event, {
+    'content-type': mimeType,
+    ...(length !== undefined && { 'content-length': length }),
+    'content-disposition': attachmentDisposition(fileName),
+    'cache-control': 'no-store, private',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': 'default-src \'none\'; sandbox',
+    'referrer-policy': 'no-referrer',
+  })
+}
+
 /** `Content-Disposition` for a download, with the name in both plain and RFC 5987 form. */
-export function attachmentDisposition(fileName: string | undefined): string {
+function attachmentDisposition(fileName: string | undefined): string {
   if (!fileName) return 'attachment'
   const ascii = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
   return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(fileName)}`
