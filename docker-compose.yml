@@ -60,6 +60,10 @@ services:
       NUXT_SIGNUP_CODE: ${SIGNUP_CODE:-}
       NUXT_EMAIL_VERIFICATION: ${EMAIL_VERIFICATION:-auto}
 
+      # OAuth sign-in for MCP clients. Empty = on whenever NUXT_PUBLIC_APP_URL
+      # is https (or loopback http, e.g. localhost); `off` turns it off. See docs/self-hosting.md "OAuth sign-in".
+      NUXT_OAUTH: ${OAUTH:-}
+
       # Private and loopback connection targets. Off unless set; see
       # docs/self-hosting.md before turning it on.
       NUXT_ALLOW_PRIVATE_TARGETS: ${ALLOW_PRIVATE_TARGETS:-false}
@@ -104,6 +108,10 @@ services:
       NUXT_MEDIA_MAX_BYTES: ${MEDIA_MAX_BYTES:-}
       NUXT_MEDIA_INLINE_MAX_BYTES: ${MEDIA_INLINE_MAX_BYTES:-}
       NUXT_MEDIA_URL_SECRET: ${MEDIA_URL_SECRET:-}
+      # Encrypts synced mail at rest. Without it email (IMAP) connections
+      # stop syncing; everything else works. See docs/encryption.md.
+      NUXT_ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-}
+      NUXT_ENCRYPTION_PREVIOUS_KEYS: ${ENCRYPTION_PREVIOUS_KEYS:-}
       # Optional Redis for rate-limit counts and short-lived caches shared
       # across replicas. Empty = kept in-process.
       NUXT_REDIS_URL: ${REDIS_URL:-}
@@ -122,7 +130,7 @@ services:
       retries: 10
 
   evolution:
-    image: ghcr.io/operational-intelligence-inc/evolution-api-reforged:3.6.3@sha256:21ff286a69e2445718d1d7b4111e5c1e889644d5efd8299422a1489d71f3b79a
+    image: ghcr.io/operational-intelligence-inc/automata-whatsapp-server:3.6.13@sha256:b03efcb182c83c9493bd346542575487d5ea2c95466f3310584ec2cc3f1e88c8
     profiles: [whatsapp]
     restart: unless-stopped
     depends_on:

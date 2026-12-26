@@ -37,7 +37,12 @@ COPY apps/web ./apps/web
 # `nuxt build` here, not `pnpm build` — the package script passes
 # `--dotenv ../../.env`, which does not exist in the image. Runtime config comes
 # from NUXT_* environment variables instead.
-RUN cd apps/web && pnpm exec nuxt build
+#
+# Then refuse a bundle that calls a name nothing declares — an auto-import the
+# build silently left out, which typechecks and builds fine and throws
+# `ReferenceError` on the first request that reaches it (#456). Failing here
+# keeps Railway on the running deployment instead of shipping it.
+RUN cd apps/web && pnpm exec nuxt build && node scripts/check-free-refs.mjs .output/server
 
 
 # ── runtime ──────────────────────────────────────────────────────────────────

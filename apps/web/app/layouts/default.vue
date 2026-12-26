@@ -119,7 +119,7 @@ const contactUrl = computed(() => {
     <div v-if="user && overLimit" class="border-b border-amber-500/40 bg-amber-500/5">
       <p class="mx-auto max-w-5xl px-6 py-2 text-sm">
         This organization is over the Free plan's limits, so some connector
-        tokens have stopped working.
+        tokens or webhooks have stopped working.
         <NuxtLink v-if="isAdmin" to="/billing" class="underline underline-offset-4">
           Upgrade to Pro
         </NuxtLink>

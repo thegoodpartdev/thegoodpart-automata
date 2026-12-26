@@ -4,6 +4,8 @@ import type { AppInstance } from './app-db'
 import type { SharedPool } from './pg-pool'
 import { staleWhileFailing } from './lookup-cache'
 import { meaningfulName, mentionedJidsOf } from './mentions'
+import { evolutionServerDatabaseSetting, evolutionServerPoolKey } from './evolution-servers'
+import { mediaVersionOf } from './whatsapp-versions'
 
 /**
  * Read-only access to Evolution's own Postgres — every message this app reads.
@@ -53,7 +55,9 @@ import { meaningfulName, mentionedJidsOf } from './mentions'
  */
 
 /**
- * Whether the *deployment's own* Evolution database is configured.
+ * The deployment's own Evolution servers that have no message-database URL, by
+ * name. With no server configured it still names the primary when
+ * `NUXT_EVOLUTION_DATABASE_URL` is unset, as the boot message always has.
  *
  * Checked at startup rather than gating a tool: hiding `read-messages` from a
  * client that has already been told the connector reads WhatsApp is a worse
@@ -62,25 +66,25 @@ import { meaningfulName, mentionedJidsOf } from './mentions'
  * It says nothing about a connection that brought its own Evolution server —
  * that one carries its own URL and can read whether or not this is set.
  */
-export function messageDatabaseConfigured(): boolean {
-  return Boolean(useRuntimeConfig().evolutionDatabaseUrl)
+export function evolutionServersWithoutDatabase(): string[] {
+  const servers = deploymentEvolutionServers()
+  if (!servers.length) return useRuntimeConfig().evolutionDatabaseUrl ? [] : ['default']
+  return servers.filter(server => !server.databaseUrl).map(server => server.name)
 }
 
 /**
- * Whether this connection lives on the Evolution server this deployment
- * configured, as opposed to one the user supplied.
+ * Whether this connection lives on an Evolution server this deployment
+ * configured (`deploymentEvolutionServers`), as opposed to one the user supplied.
  *
  * The single test, because three things depend on it and the merge that
  * introduced bring-your-own servers already produced one bug from computing it
  * slightly differently in two places. A row carrying its own global key is
  * definitively its own server; so is one pointing somewhere other than our
- * configured URL.
+ * configured URLs. With no server configured at all, a row without its own key
+ * still counts as ours.
  */
 export function onDeploymentServer(instance: Pick<AppInstance, 'admin_key' | 'base_url'>): boolean {
-  if (instance.admin_key) return false
-  const configUrl = useRuntimeConfig().evolutionUrl
-  if (!instance.base_url || !configUrl) return true
-  return sameEvolutionServer(instance.base_url, configUrl)
+  return evolutionPlacement(instance).ours
 }
 
 /**
@@ -88,22 +92,30 @@ export function onDeploymentServer(instance: Pick<AppInstance, 'admin_key' | 'ba
  * a user (and so must be host-guarded and address-pinned).
  *
  * The only place the precedence rule exists. A connection's own
- * `evolution_db_url` wins; otherwise a connection on our server falls back to
- * the deployment's variable; otherwise there is no answer, and the caller
- * refuses rather than querying a database that cannot contain the rows.
+ * `evolution_db_url` wins; otherwise a connection on one of our servers falls
+ * back to **that server's** database; otherwise there is no answer, and the
+ * caller refuses rather than querying a database that cannot contain the rows.
+ *
+ * `pool` keys the pools over it: the row's own, or one set per server of ours
+ * (`evolutionServerPoolKey`).
  */
 export function canReadMessages(instance: AppInstance): boolean {
   return messageDbUrlFor(instance) !== undefined
 }
 
-function messageDbUrlFor(instance: AppInstance): { url: string, guard: boolean } | undefined {
-  if (instance.evolution_db_url) return { url: instance.evolution_db_url, guard: true }
-  if (!onDeploymentServer(instance)) return undefined
+interface MessageDb { url: string, guard: boolean, pool: string }
 
-  const url = useRuntimeConfig().evolutionDatabaseUrl
+function messageDbUrlFor(instance: AppInstance): MessageDb | undefined {
+  if (instance.evolution_db_url) return { url: instance.evolution_db_url, guard: true, pool: `evo:${instance.id}` }
+  // `onDeploymentServer` and `deploymentServerOf` in one lookup.
+  const { ours, backend: server } = evolutionPlacement(instance)
+  if (!ours) return undefined
+
+  // No server only when none is configured at all: the variable alone, as before.
+  const url = server ? server.databaseUrl : useRuntimeConfig().evolutionDatabaseUrl
   // Ours, on our own network: `net-guard` would (correctly) refuse it as this
   // deployment's own infrastructure, so it is deliberately not guarded.
-  return url ? { url, guard: false } : undefined
+  return url ? { url, guard: false, pool: evolutionServerPoolKey(server) } : undefined
 }
 
 /**
@@ -121,7 +133,7 @@ function messageDbUrlFor(instance: AppInstance): { url: string, guard: boolean }
  * caller can report, not as an MCP call that never returns.
  */
 /** Background jobs that each read on their own one-connection pool, beside the readers' shared one. */
-export const BACKGROUND_POOLS = ['counts', 'lids', 'names'] as const
+export const BACKGROUND_POOLS = ['counts', 'lids', 'names', 'webhooks', 'webhook-scan'] as const
 
 /**
  * Run a background job's statement on its own one-connection pool, under the
@@ -134,16 +146,16 @@ async function onBackgroundPool<R>(
   statement: (sql: Sql) => Promise<R>,
 ): Promise<R> {
   const resolved = resolveMessageDb(instance)
-  return await withKeyedPool(`${poolKeyFor(instance, resolved)}:${pool}`, resolved.url, {
+  return await withKeyedPool(`${resolved.pool}:${pool}`, resolved.url, {
     guard: resolved.guard, max: 1, statementTimeoutMs: BACKGROUND_COUNT_TIMEOUT_MS, readOnly: true, jit: false,
   }, statement)
 }
 
 async function evolutionDbFor(instance: AppInstance): Promise<SharedPool> {
   const resolved = resolveMessageDb(instance)
-  const sql = await messagePool(instance, resolved)
-  // Shared by every account on our own server: one statement in flight per
-  // account, so no account's slow reads or searches can hold all three slots.
+  const sql = await messagePool(resolved)
+  // Shared by every account on the same one of our servers: one statement in
+  // flight per account, so no account's slow reads or searches can hold all three slots.
   return sharedPoolFor(sql, !resolved.guard, `evo:${instance.id}`)
 }
 
@@ -160,9 +172,9 @@ function readFailure(tag: string, statusMessage: string, error: unknown): unknow
   return createError({ statusCode: 503, statusMessage, cause: error })
 }
 
-function messagePool(instance: AppInstance, resolved: { url: string, guard: boolean }): Promise<Sql> {
+function messagePool(resolved: MessageDb): Promise<Sql> {
   return keyedPool(
-    poolKeyFor(instance, resolved),
+    resolved.pool,
     resolved.url,
     { guard: resolved.guard, max: 3, statementTimeoutMs: STATEMENT_TIMEOUT_MS, readOnly: true, jit: false },
   )
@@ -181,25 +193,20 @@ function messagePool(instance: AppInstance, resolved: { url: string, guard: bool
  */
 async function evolutionStatusDbFor(instance: AppInstance): Promise<Sql> {
   const resolved = resolveMessageDb(instance)
-  if (resolved.guard) return await messagePool(instance, resolved)
-  return keyedPool('evo:default:status', resolved.url, {
+  if (resolved.guard) return await messagePool(resolved)
+  return keyedPool(`${resolved.pool}:status`, resolved.url, {
     guard: false, max: 2, statementTimeoutMs: STATUS_STATEMENT_TIMEOUT_MS, readOnly: true, jit: false,
   })
 }
 
 const STATUS_STATEMENT_TIMEOUT_MS = 5_000
 
-/** One pool per user-supplied URL; every connection on our own server shares one. */
-function poolKeyFor(instance: AppInstance, resolved: { guard: boolean }): string {
-  return resolved.guard ? `evo:${instance.id}` : 'evo:default'
-}
-
 /** Which message database this connection reads — the key per-database facts are cached under. */
 function messagePoolKey(instance: AppInstance): string {
-  return poolKeyFor(instance, resolveMessageDb(instance))
+  return resolveMessageDb(instance).pool
 }
 
-function resolveMessageDb(instance: AppInstance): { url: string, guard: boolean } {
+function resolveMessageDb(instance: AppInstance): MessageDb {
   const resolved = messageDbUrlFor(instance)
 
   if (!resolved) {
@@ -208,14 +215,15 @@ function resolveMessageDb(instance: AppInstance): { url: string, guard: boolean 
       // saying "temporarily" about a deployment that can never answer sends the
       // operator looking for an outage. Logged because a handled createError is
       // not, and this one is the whole diagnosis.
+      const setting = evolutionServerDatabaseSetting(deploymentServerOf(instance))
       console.error(
-        '[evolution-db] NUXT_EVOLUTION_DATABASE_URL is not set — read-messages and '
+        `[evolution-db] ${setting} is not set — read-messages and `
         + 'search-messages cannot answer for accounts on this deployment\'s Evolution '
         + 'server. See docs/whatsapp.md "Reading and searching messages".',
       )
       throw createError({
         statusCode: 500,
-        statusMessage: 'NUXT_EVOLUTION_DATABASE_URL is not set',
+        statusMessage: `${setting} is not set`,
       })
     }
 
@@ -335,7 +343,7 @@ export async function readInstanceRowWrittenAt(instance: AppInstance): Promise<s
  * no row or the column is NULL.
  *
  * Stock 2.3.7 writes it only on a close it will not retry (401, 403, 402, 406);
- * the fork (evolution-api-reforged) also writes it, with `connecting`, on every
+ * the fork (automata-whatsapp-server) also writes it, with `connecting`, on every
  * close it retries — the one record of a dropped session there, since its
  * column no longer stays `open` over a dead socket. `sessionLost` in
  * instances.ts reads it (`recordedRetryableClose`).
@@ -723,11 +731,11 @@ export interface MessageSearchHit {
    */
   mentioned: string[]
   /**
-   * The `id` of the message this hit edits, when it is an edit.
-   *
-   * WhatsApp delivers an edit as its own record and never rewrites the original,
-   * so the message it replaces may be a separate hit in the same result set,
-   * still carrying its old text. Prefer this one when the two disagree.
+   * The `id` of the message this hit edits, when it is an edit stored as its own
+   * record. Only imported history holds those: Evolution rewrites the original
+   * row for an edit it receives live (`ChatMessage.editOf`). The message it
+   * replaces may be a separate hit in the same result set, still carrying its old
+   * text. Prefer this one when the two disagree.
    */
   editOf?: string
   /** The payload of a wrapped row (see `MessageRow.wrapped`); never returned to callers as is. */
@@ -794,9 +802,9 @@ export async function searchMessages(
                  m.message->'protocolMessage'->'key'->>'id',
                  m.message->'associatedChildMessage'->'message'->'protocolMessage'->'key'->>'id'
                ) AS "editOf",
-               -- Same top-level wrappers chats.ts unwraps (WRAPPER_KEYS plus
-               -- protocolMessage): only those rows need the payload (#282).
-               CASE WHEN m.message ?| ARRAY['protocolMessage', 'associatedChildMessage', 'editedMessage', 'documentWithCaptionMessage']
+               -- The top-level wrappers chats.ts unwraps: only those rows need
+               -- the payload (#282).
+               CASE WHEN m.message ?| ${['protocolMessage', ...WRAPPER_KEYS]}::text[]
                     THEN m.message END AS wrapped,
                ${bestNamed(sql)} AS named, m.id AS "rowId"
         FROM "Message" m
@@ -808,6 +816,9 @@ export async function searchMessages(
           ${since === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${since}`}
           ${until === undefined ? sql`` : sql`AND m."messageTimestamp" <= ${until}`}
           ${options.fromMe === undefined ? sql`` : sql`AND (m.key->>'fromMe')::boolean = ${options.fromMe}`}
+          -- A deleted message is never found by the text it held: even a hit
+          -- with no text would say the words were in it.
+          AND NOT ${isDeleted(sql)}
           ${options.includeReactions ? sql`` : sql`AND m.message->'reactionMessage' IS NULL`}
           -- Control records are excluded by intent, not only by accident. Today
           -- this is a no-op: no arm above reads anything out of a non-edit
@@ -872,6 +883,8 @@ export interface MessagePageOptions {
   since?: string
   until?: string
   includeReactions?: boolean
+  /** Return deleted messages too, as records with `deleted` and no payload. Left out and counted otherwise. */
+  includeDeleted?: boolean
   /**
    * Only messages strictly after this one in `(messageTimestamp, key id)`
    * order, **oldest first** (#273's cursor; `page` is then ignored). The same
@@ -894,8 +907,11 @@ export interface MessageRecord {
   messageType: string | null
   /** Unix seconds — the column is an `Int`, and never null. */
   messageTimestamp: number | null
+  /** Null for a deleted message, whatever the row still holds (`messageContent`). */
   message: unknown
   mentioned: string[] | null
+  /** Deleted for everyone (`isDeleted`). */
+  deleted: boolean
 }
 
 /**
@@ -919,11 +935,16 @@ export interface MessageRecord {
  * identical calls. And the outer sort breaks ties on the message id, which
  * Evolution's own `orderBy: { messageTimestamp: 'desc' }` does not: without a
  * tiebreaker, rows sharing a timestamp can appear on two pages or on neither.
+ *
+ * **Deleted messages are filtered after the dedupe, and a deleted copy wins it.**
+ * Filtering in the `WHERE` would drop only the marked copy of a message stored
+ * twice and hand back the other one, text and all. `deletedExcluded` counts them
+ * over the range, like `total`, which leaves them out.
  */
 export async function listMessagesPage(
   instance: AppInstance,
   options: MessagePageOptions,
-): Promise<{ records: MessageRecord[], hasMore: boolean, total?: number }> {
+): Promise<{ records: MessageRecord[], hasMore: boolean, total?: number, deletedExcluded?: number }> {
   // Database first, deliberately. `resolveEvolutionInstanceId` may call the
   // account's Evolution API, and its 409/503 would otherwise mask the clearer
   // "add your database connection string" refusal for a connection that can
@@ -941,29 +962,38 @@ export async function listMessagesPage(
   const after = options.after
   const skip = after ? 0 : (options.page - 1) * options.limit
 
+  const inRange = (sql: Sql) => sql`
+    m."instanceId" = ${instanceId}
+    AND m.key->>'remoteJid' = ANY(${[...options.jids]}::text[])
+    ${since === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${since}`}
+    ${until === undefined ? sql`` : sql`AND m."messageTimestamp" <= ${until}`}
+    ${after === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${after.ts}`}
+    ${options.includeReactions ? sql`` : sql`AND m.message->'reactionMessage' IS NULL`}`
+
   let rows: MessagePageRow[]
+  let deletedExcluded: number | undefined
   try {
     rows = await query(sql => sql<MessagePageRow[]>`
       WITH deduped AS (
         SELECT DISTINCT ON (m.key->>'id')
-               m.key, m."pushName", m."messageType", m."messageTimestamp", m.message,
-               m."contextInfo"->'mentionedJid' AS mentioned,
+               m.key, m."pushName", m."messageType", m."messageTimestamp",
+               ${messageContent(sql)}, ${isDeleted(sql)} AS deleted,
                ${bestNamed(sql)} AS named, m.id AS "rowId"
         FROM "Message" m
-        WHERE m."instanceId" = ${instanceId}
-          AND m.key->>'remoteJid' = ANY(${[...options.jids]}::text[])
-          ${since === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${since}`}
-          ${until === undefined ? sql`` : sql`AND m."messageTimestamp" <= ${until}`}
-          ${after === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${after.ts}`}
-          ${options.includeReactions ? sql`` : sql`AND m.message->'reactionMessage' IS NULL`}
-        ORDER BY m.key->>'id', named DESC, m."messageTimestamp" DESC, "rowId"
+        WHERE ${inRange(sql)}
+        ORDER BY m.key->>'id', deleted DESC, named DESC, m."messageTimestamp" DESC, "rowId"
+      ), counted AS (
+        SELECT *,
+               COUNT(*) FILTER (WHERE ${options.includeDeleted ? sql`TRUE` : sql`NOT deleted`}) OVER () AS total,
+               COUNT(*) FILTER (WHERE deleted) OVER () AS "deletedTotal"
+        FROM deduped
+        -- After the dedupe, so the copy kept is the same one a page read keeps;
+        -- the >= above only lets the index narrow the scan.
+        ${after === undefined ? sql`` : sql`WHERE ("messageTimestamp", key->>'id') > (${after.ts}::int, ${after.id}::text)`}
       )
-      SELECT key, "pushName", "messageType", "messageTimestamp", message, mentioned,
-             COUNT(*) OVER () AS total
-      FROM deduped
-      -- After the dedupe, so the copy kept is the same one a page read keeps;
-      -- the >= above only lets the index narrow the scan.
-      ${after === undefined ? sql`` : sql`WHERE ("messageTimestamp", key->>'id') > (${after.ts}::int, ${after.id}::text)`}
+      SELECT key, "pushName", "messageType", "messageTimestamp", message, mentioned, deleted, total, "deletedTotal"
+      FROM counted
+      ${options.includeDeleted ? sql`` : sql`WHERE NOT deleted`}
       -- The tiebreaker matters: Evolution's own ordering has none, and rows
       -- sharing a timestamp then land on two pages or on neither.
       ORDER BY ${after === undefined
@@ -971,6 +1001,21 @@ export async function listMessagesPage(
         : sql`"messageTimestamp" ASC, key->>'id' ASC`}
       LIMIT ${take} OFFSET ${skip}
     `)
+
+    // The counts ride on the rows, so a range holding only deleted messages
+    // would read as an empty one. Asked for on that first page alone: a poll
+    // with nothing new must stay one query.
+    if (!options.includeDeleted) {
+      deletedExcluded = rows.length
+        ? Number(rows[0]!.deletedTotal)
+        : after || options.page > 1
+          ? undefined
+          : (await query(sql => sql<Array<{ n: number }>>`
+              SELECT count(DISTINCT m.key->>'id')::int AS n
+              FROM "Message" m
+              WHERE ${inRange(sql)} AND ${isDeleted(sql)}
+            `))[0]?.n
+    }
   }
   catch (error) {
     throw readFailure('[read]', 'Reading messages is temporarily unavailable', error)
@@ -983,67 +1028,11 @@ export async function listMessagesPage(
   const total = Number(rows[0]?.total)
 
   return {
-    records: rows.slice(0, options.limit).map(({ total: _total, ...record }) => record),
+    records: rows.slice(0, options.limit).map(({ total: _total, deletedTotal: _deleted, ...record }) => record),
     hasMore: rows.length > options.limit,
     total: Number.isFinite(total) ? total : undefined,
+    ...(deletedExcluded && { deletedExcluded }),
   }
-}
-
-/**
- * The ids of the standard-quality copies that an HD dual upload replaces.
- *
- * A photo sent in HD arrives as two messages: the ordinary copy every older
- * client used to get, and an `associatedChildMessage` whose
- * `messageContextInfo.messageAssociation` carries `associationType` 10
- * (HD_IMAGE_DUAL_UPLOAD) and names that copy through `parentMessageKey`.
- * Evolution stores both, so a page that returns them reads the same photo
- * twice. The association survives in the stored payload, so the duplicate is
- * deterministic to name rather than heuristically guessed: the parent key of
- * every type-10 association in the window is the id of a copy its HD child
- * replaces.
- *
- * Read window-wide, not per page: the HD child is the newer half of the pair,
- * so in a newest-first page the child can sit on one page and the copy it
- * replaces on the next, and no per-page view of either half alone would find
- * the pair. The bounds are the caller's own window for the same reason — a
- * copy whose HD child falls outside the window stays, because within that
- * window the HD copy does not replace it.
- *
- * Images only (associationType 10). Album membership (type 1) is untouched,
- * and an HD *video* upload, whose association number is not known here, waits
- * until one is seen in the wild.
- */
-export async function hdReplacedMessageIds(
-  instance: AppInstance,
-  options: Pick<MessagePageOptions, 'jids' | 'since' | 'until'>,
-): Promise<Set<string>> {
-  const { query } = await evolutionDbFor(instance)
-  const instanceId = await resolveEvolutionInstanceId(instance)
-
-  const since = toUnixSeconds(options.since, 'since')
-  const until = toUnixSeconds(options.until, 'until')
-
-  let rows: { parentId: string | null }[]
-  try {
-    rows = await query(sql => sql<{ parentId: string | null }[]>`
-      SELECT m.message->'messageContextInfo'->'messageAssociation'->'parentMessageKey'->>'id' AS "parentId"
-      FROM "Message" m
-      WHERE m."instanceId" = ${instanceId}
-        AND m.key->>'remoteJid' = ANY(${[...options.jids]}::text[])
-        ${since === undefined ? sql`` : sql`AND m."messageTimestamp" >= ${since}`}
-        ${until === undefined ? sql`` : sql`AND m."messageTimestamp" <= ${until}`}
-        AND m.message->'messageContextInfo'->'messageAssociation'->>'associationType' = '10'
-    `)
-  }
-  catch (error) {
-    throw readFailure('[read]', 'Reading messages is temporarily unavailable', error)
-  }
-
-  const parentIds = rows
-    .map(row => row.parentId)
-    .filter((id): id is string => Boolean(id))
-
-  return new Set(parentIds)
 }
 
 export interface AccountMessagePageOptions {
@@ -1083,6 +1072,9 @@ export interface AccountMessagePageOptions {
  *   that fails or times out leaves `total` absent — "not measured" — and never
  *   fails the page.
  *
+ * Deleted messages stay in the table, marked and without their content; a
+ * search leaves them out, for the reason `searchMessages` gives.
+ *
  * `hasMore` still comes from fetching one row more than the page, as everywhere.
  */
 export async function listAccountMessagesPage(
@@ -1098,7 +1090,7 @@ export async function listAccountMessagesPage(
   const terms = options.terms?.length ? options.terms : undefined
 
   const filters = (sql: Sql) => sql`
-    ${terms === undefined ? sql`` : bodyMatchesAll(sql, terms)}
+    ${terms === undefined ? sql`` : sql`${bodyMatchesAll(sql, terms)} AND NOT ${isDeleted(sql)}`}
     AND m.message->'reactionMessage' IS NULL`
 
   // The DISTINCT ON keys lead the ORDER BY in the same order; directions may
@@ -1111,12 +1103,12 @@ export async function listAccountMessagesPage(
   try {
     rows = await query(sql => sql<MessageRecord[]>`
       SELECT DISTINCT ON (m."messageTimestamp", m.key->>'id')
-             m.key, m."pushName", m."messageType", m."messageTimestamp", m.message,
-             m."contextInfo"->'mentionedJid' AS mentioned
+             m.key, m."pushName", m."messageType", m."messageTimestamp",
+             ${messageContent(sql)}, ${isDeleted(sql)} AS deleted
       FROM "Message" m
       WHERE m."instanceId" = ${instanceId}
         ${filters(sql)}
-      ORDER BY ${ordering(sql)}, ${bestNamed(sql)} DESC, m.id
+      ORDER BY ${ordering(sql)}, deleted DESC, ${bestNamed(sql)} DESC, m.id
       LIMIT ${take} OFFSET ${skip}
     `)
   }
@@ -1396,7 +1388,7 @@ const indexMissingReported = new Set<string>()
 /**
  * Whether this message database has an index of `spec`'s shape: valid, ready,
  * matched on `pg_get_indexdef` so an operator's own name for it counts. Per
- * database (`evo:default` or the connection's own), cached ten minutes — an
+ * database (one per server of ours, or the connection's own), cached ten minutes — an
  * index built while running is picked up without a restart — and a failed
  * check reads as "absent" for a minute, which falls back to the read that works
  * everywhere rather than gambling on one that needs the index. Absence is
@@ -1432,7 +1424,8 @@ async function messageIndexPresent(
 
     if (!present && !indexMissingReported.has(key)) {
       indexMissingReported.add(key)
-      console.warn(`${spec.label} ${spec.missing}`)
+      // Names the database: each of our servers has its own, and needs its own indexes.
+      console.warn(`${spec.label} (message database ${messagePoolKey(instance)}) ${spec.missing}`)
     }
     if (present) indexMissingReported.delete(key)
     return present
@@ -1613,8 +1606,10 @@ export async function lastMessagePayloads(instance: AppInstance, rowIds: string[
 /** One stored message, as `download-whatsapp-media` needs it: the key and payload Evolution downloads from. */
 export interface StoredMessage {
   key: MessageKey | null
+  /** Null for a deleted message, as in `MessageRecord`. */
   message: unknown
   messageType: string | null
+  deleted: boolean
 }
 
 /**
@@ -1628,14 +1623,16 @@ export interface StoredMessage {
  * Evolution is this one.
  *
  * Copies of one message (see `listMessagesPage`) carry the same payload; the
- * newest is taken, deterministically. Its full key (`remoteJid`, `id`,
+ * newest is taken, deterministically, unless one is marked deleted. Its full key (`remoteJid`, `id`,
  * `fromMe`) is what goes to Evolution: stock 2.3.7 downloads from the payload
- * sent with it, and evolution-api-reforged from 3.3.2 reloads by that key.
+ * sent with it, and automata-whatsapp-server from 3.3.2 reloads by that key.
+ * `tag` names the caller in the log on failure.
  */
 export async function findMessageInChats(
   instance: AppInstance,
   jids: readonly [string, ...string[]],
   messageId: string,
+  tag = '[media]',
 ): Promise<StoredMessage | undefined> {
   const { query } = await evolutionDbFor(instance)
   const instanceId = await resolveEvolutionInstanceId(instance)
@@ -1643,17 +1640,17 @@ export async function findMessageInChats(
   let rows: StoredMessage[]
   try {
     rows = await query(sql => sql<StoredMessage[]>`
-      SELECT key, message, "messageType"
-      FROM "Message"
-      WHERE "instanceId" = ${instanceId}
-        AND key->>'remoteJid' = ANY(${[...jids]}::text[])
-        AND key->>'id' = ${messageId}
-      ORDER BY "messageTimestamp" DESC, id
+      SELECT m.key, ${messageContent(sql)}, m."messageType", ${isDeleted(sql)} AS deleted
+      FROM "Message" m
+      WHERE m."instanceId" = ${instanceId}
+        AND m.key->>'remoteJid' = ANY(${[...jids]}::text[])
+        AND m.key->>'id' = ${messageId}
+      ORDER BY deleted DESC, m."messageTimestamp" DESC, m.id
       LIMIT 1
     `)
   }
   catch (error) {
-    throw readFailure('[media]', 'Reading the message is temporarily unavailable', error)
+    throw readFailure(tag, 'Reading the message is temporarily unavailable', error)
   }
   return rows[0]
 }
@@ -1704,6 +1701,170 @@ export async function findMessageKeysInChats(
     if (key?.id) keys.set(key.id, key)
   }
   return keys
+}
+
+/**
+ * Messages by WhatsApp id for outgoing webhooks (`webhook-content.ts`), keyed
+ * by that id, each **only if it sits in one of `jids`**. On the webhooks' own
+ * background pool, so sending never takes a slot from anyone's MCP reads.
+ *
+ * Copies of one message collapse as in `listMessagesPage`: `bestNamed` picks
+ * the survivor, so a retry names the same author the first attempt did.
+ */
+export async function readMessagesById(
+  instance: AppInstance,
+  jids: readonly string[],
+  messageIds: readonly string[],
+): Promise<Map<string, MessageRecord>> {
+  if (!messageIds.length) return new Map()
+  const instanceId = await resolveEvolutionInstanceId(instance)
+
+  let rows: MessageRecord[]
+  try {
+    rows = await onBackgroundPool(instance, 'webhooks', async sql => await sql<MessageRecord[]>`
+      SELECT DISTINCT ON (m.key->>'id')
+             m.key, m."pushName", m."messageType", m."messageTimestamp",
+             ${messageContent(sql)}, ${isDeleted(sql)} AS deleted
+      FROM "Message" m
+      WHERE m."instanceId" = ${instanceId}
+        AND m.key->>'remoteJid' = ANY(${[...jids]}::text[])
+        AND m.key->>'id' = ANY(${[...messageIds]}::text[])
+      ORDER BY m.key->>'id', deleted DESC, ${bestNamed(sql)} DESC, m."messageTimestamp" DESC, m.id
+    `)
+  }
+  catch (error) {
+    throw readFailure('[webhooks]', 'Reading the messages is temporarily unavailable', error)
+  }
+  return new Map(rows.flatMap(row => row.key?.id ? [[row.key.id, row] as const] : []))
+}
+
+/** A stored message as webhook detection needs it: ids and WhatsApp's send time (unix seconds), no content. */
+export interface InboundMessageRef {
+  id: string
+  jid: string
+  ts: number
+}
+
+/**
+ * `messageAssociation.associationType` of a second copy of the message it names:
+ * WhatsApp sends an HD photo or video as a standard file, then the better one as
+ * a message of its own, and a motion photo's clip the same way. Not here:
+ * `MEDIA_ALBUM` (1), whose members are different pictures.
+ *
+ * HD_VIDEO 5, HD_IMAGE 10, MOTION_PHOTO 12, HEVC_VIDEO 19, AV1_VIDEO 21,
+ * STREAMED_HD_VIDEO 22, ORIGINAL_VIDEO 23 (WAProto `AssociationType`).
+ */
+const SECOND_COPY_TYPES = ['5', '10', '12', '19', '21', '22', '23']
+
+/**
+ * Received messages sent at or after `since`, oldest first, after `cursor`.
+ * For `webhook-detect.ts`, on a pool of its own so a slow scan never holds up
+ * the reads that sending waits for.
+ *
+ * By send time because `"Message"` has no other: nothing records when a row was
+ * stored. Own messages, status posts, control records and reactions are left
+ * out here; edits and the rest are the content reader's to judge. Also left out:
+ * the second copy of an HD photo or video, while the first is stored (one
+ * whose first copy never arrived is all there is), and an `albumMessage`, which
+ * only announces pictures that follow as messages of their own.
+ * `message_instance_ts_idx` (docs/whatsapp.md) keeps this to the rows in range.
+ *
+ * `chats` absent means every chat, never an empty list.
+ */
+export async function listInboundMessageRefs(
+  instance: AppInstance,
+  options: { since: number, chats?: readonly string[], cursor?: InboundMessageRef, limit: number },
+): Promise<InboundMessageRef[]> {
+  const instanceId = await resolveEvolutionInstanceId(instance)
+  const { since, chats, cursor, limit } = options
+  try {
+    return await onBackgroundPool(instance, 'webhook-scan', async sql => await sql<InboundMessageRef[]>`
+      SELECT m.key->>'id' AS id, m.key->>'remoteJid' AS jid, m."messageTimestamp" AS ts
+      FROM "Message" m
+      WHERE m."instanceId" = ${instanceId}
+        AND m."messageTimestamp" >= ${cursor ? cursor.ts : since}
+        ${cursor ? sql`AND (m."messageTimestamp", m.key->>'id') > (${cursor.ts}, ${cursor.id})` : sql``}
+        ${chats ? sql`AND m.key->>'remoteJid' = ANY(${[...chats]}::text[])` : sql``}
+        AND m.key->>'fromMe' = 'false'
+        AND m.key->>'remoteJid' <> 'status@broadcast'
+        AND m.message->'reactionMessage' IS NULL
+        AND m.message->'albumMessage' IS NULL
+        AND ${notControl(sql)}
+        AND NOT (
+          COALESCE(m.message->'messageContextInfo'->'messageAssociation'->>'associationType', '') = ANY(${SECOND_COPY_TYPES}::text[])
+          AND EXISTS (
+            SELECT 1 FROM "Message" p
+            WHERE p."instanceId" = ${instanceId}
+              AND p.key->>'id' = m.message->'messageContextInfo'->'messageAssociation'->'parentMessageKey'->>'id'
+          )
+        )
+      ORDER BY m."messageTimestamp", m.key->>'id'
+      LIMIT ${limit}
+    `)
+  }
+  catch (error) {
+    throw readFailure('[webhooks]', 'Looking for new messages is temporarily unavailable', error)
+  }
+}
+
+/**
+ * How far from its original an HD copy may be timestamped. Production, 7 days:
+ * from 3 s before to 70 min after.
+ */
+const HD_COPY_BEFORE_S = 5 * 60
+const HD_COPY_AFTER_S = 24 * 60 * 60
+
+/**
+ * The HD copies of the given photos and videos, as original id → HD copy's id,
+ * **only from `jids`** — the chats already scope-checked for this read.
+ *
+ * The original does not name its HD copy, so the copy has to be looked for. No
+ * index covers the parent id inside the payload; the chat and a time range
+ * around the originals do the narrowing, off the chat index. Without that index
+ * this would read the whole account a second time per page, so it answers empty
+ * instead: the link is still there from the HD copy's side.
+ *
+ * The payload is authority for the association type; `messageType` only spares
+ * opening every other row's payload, and a wrapped row is typed by its wrapper.
+ */
+export async function hdCopiesOf(
+  instance: AppInstance,
+  jids: readonly string[],
+  originals: ReadonlyArray<{ id: string, ts: number }>,
+): Promise<Map<string, string>> {
+  if (!jids.length || !originals.length) return new Map()
+
+  const { query } = await evolutionDbFor(instance)
+  const [instanceId, indexed] = await Promise.all([
+    resolveEvolutionInstanceId(instance),
+    chatTimestampIndexPresent(instance, query),
+  ])
+  if (!indexed) return new Map()
+
+  const stamps = originals.map(({ ts }) => ts)
+  const rows = await query(sql => sql<Array<{ id: string, message: unknown }>>`
+    SELECT m.key->>'id' AS id,
+           -- Only the association: the caller's own reader decides what it means.
+           jsonb_build_object('messageContextInfo', jsonb_build_object(
+             'messageAssociation', m.message->'messageContextInfo'->'messageAssociation')) AS message
+    FROM "Message" m
+    WHERE m."instanceId" = ${instanceId}
+      AND m.key->>'remoteJid' = ANY(${[...jids]}::text[])
+      AND m."messageTimestamp" >= ${Math.min(...stamps) - HD_COPY_BEFORE_S}
+      AND m."messageTimestamp" <= ${Math.max(...stamps) + HD_COPY_AFTER_S}
+      AND m."messageType" = 'associatedChildMessage'
+      AND m.message->'messageContextInfo'->'messageAssociation'->'parentMessageKey'->>'id'
+          = ANY(${originals.map(({ id }) => id)}::text[])
+      AND NOT ${isDeleted(sql)}
+    ORDER BY m."messageTimestamp", m.id
+  `)
+
+  const copies = new Map<string, string>()
+  for (const row of rows) {
+    const version = mediaVersionOf(row.message)
+    if (version?.hd && row.id) copies.set(version.versionOf, row.id)
+  }
+  return copies
 }
 
 export interface LidLocalPartOptions {
@@ -1871,6 +2032,31 @@ function notControl(sql: Sql) {
 }
 
 /**
+ * Transparent `FutureProofMessage` wrappers: `{ message: Message }` and nothing
+ * else.
+ *
+ * Baileys' `normalizeMessageContent` unwraps this shape, but the rc.9 Evolution
+ * 2.3.7 pins does not know `associatedChildMessage` (added upstream later, PR
+ * #1874) — and `prepareMessage` types a row with `getContentType()` on the
+ * *raw*, un-normalized payload regardless, so the wrapper name is what reaches
+ * us as `messageType`. Official WhatsApp clients produce these for album media
+ * and for a caption edit; Baileys' own album sender does not, which is why they
+ * went unnoticed until a caller reported empty rows.
+ *
+ * `ephemeralMessage` and the `viewOnceMessage*` family are deliberately absent.
+ * They are transparent wrappers too, but unwrapping a view-once photo to a bare
+ * `[image]` presents it as an ordinary photo, which it is not — doing that
+ * honestly needs its own marker, and that is a separate decision. The one
+ * exception is a view-once wrapper around a buttons/list/template/interactive
+ * message (`viewOnceInteractive`), which bots use as a carrier and which holds
+ * no photo to misrepresent.
+ *
+ * Here rather than in chats.ts, which unwraps them, because this file reads
+ * the payload of exactly these rows and may not import chats.ts.
+ */
+export const WRAPPER_KEYS = ['associatedChildMessage', 'editedMessage', 'documentWithCaptionMessage'] as const
+
+/**
  * The readable text of a message, as an expression over `m` — null for a row
  * that carries nothing renderable.
  *
@@ -1947,6 +2133,29 @@ function bodyMatchesAll(sql: Sql, terms: readonly string[]) {
 }
 
 /**
+ * Deleted for everyone, over `m`. Never null.
+ *
+ * automata-whatsapp-server writes both marks, but production has rows with only
+ * the one in `key`, so either counts. Stock Evolution 2.3.7 marks no deletion it
+ * receives, so there a deleted message still reads as an ordinary one.
+ */
+function isDeleted(sql: Sql) {
+  return sql`(COALESCE(m.status, '') = 'DELETED' OR COALESCE(m.key->>'deleted', '') = 'true')`
+}
+
+/**
+ * The select-list columns `message` and `mentioned`, both null on a deleted
+ * message. Servers from 3.6.12 wipe a deleted message's content; rows deleted
+ * before that keep it until the operator runs the server's wipe script, so it is
+ * withheld here, in SQL, and no caller has to remember to.
+ */
+function messageContent(sql: Sql) {
+  return sql`
+    CASE WHEN ${isDeleted(sql)} THEN NULL ELSE m.message END AS message,
+    CASE WHEN ${isDeleted(sql)} THEN NULL ELSE m."contextInfo"->'mentionedJid' END AS mentioned`
+}
+
+/**
  * Which row of a duplicate set to keep — as a select-list expression, aliased
  * `named`, because `DISTINCT ON` will not sort on anything the select list does
  * not carry. The same reason `m.id` is selected as `"rowId"`: it is the final
@@ -1991,7 +2200,7 @@ export interface MessageSender {
  *
  * **Never for a group.** History-imported group rows often arrive with no
  * `participant` at all (measured on prod: most accounts' imports, before and
- * after the evolution-api-reforged switch). Falling back to `remoteJid` there
+ * after the switch to our fork). Falling back to `remoteJid` there
  * named the *group* as the sender of every such message. What those rows do
  * carry is a numeric `pushName`: the sender's LID local part (matched against
  * live rows' participants in tens of thousands of rows, against a phone local
@@ -2050,8 +2259,9 @@ export interface MessageKey {
 }
 
 interface MessagePageRow extends MessageRecord {
-  /** `COUNT(*) OVER ()`. A bigint, so it arrives as a string. */
+  /** Window counts over the range. Bigints, so they arrive as strings. */
   total: string | number
+  deletedTotal: string | number
 }
 
 interface MessageRow {
